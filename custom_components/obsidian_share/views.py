@@ -13,7 +13,7 @@ import voluptuous as vol
 from homeassistant.components.http import KEY_HASS_USER, HomeAssistantView
 from homeassistant.core import HomeAssistant
 
-from .const import API_BASE, DOMAIN, MAX_SHARE_DAYS, SHORT_BASE
+from .const import API_BASE, DOMAIN, MAX_SHARE_DAYS, SHORT_BASE, VERSION
 from .render import NOT_FOUND_PAGE
 from .runtime import CANVAS_SCRIPT_HASH, ShareRuntime
 from .vault import Conflict, NotFound, TooLarge, VaultError, file_kind, is_shared, set_share_flag, split_frontmatter
@@ -34,6 +34,16 @@ CANVAS_HEADERS = {
         PUBLIC_HEADERS["Content-Security-Policy"] + f"; script-src 'sha256-{CANVAS_SCRIPT_HASH}'"
     ),
 }
+# Karten: Leaflet aus der Integration, Kacheln direkt von OpenStreetMap
+MAP_HEADERS = {
+    **PUBLIC_HEADERS,
+    "Content-Security-Policy": (
+        "default-src 'none'; img-src 'self' data: https://tile.openstreetmap.org; "
+        "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+}
+PAGE_HEADERS = {"note": PUBLIC_HEADERS, "canvas": CANVAS_HEADERS, "map": MAP_HEADERS}
 # SVG kann Skripte enthalten: beim direkten Aufruf durch CSP-Sandbox entschärfen
 IMAGE_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
@@ -93,10 +103,10 @@ class PublicNoteView(_Base):
         page = await runtime.async_public_page(token) if runtime else None
         if page is None:
             return _not_found()
-        html, canvas = page
+        html, kind = page
         return web.Response(
             text=html, content_type="text/html",
-            headers=CANVAS_HEADERS if canvas else PUBLIC_HEADERS,
+            headers=PAGE_HEADERS[kind],
         )
 
 
@@ -177,6 +187,7 @@ class TreeView(_PanelView):
                 "can_edit": runtime.can_edit(user),
                 "vault": vid,
                 "vaults": runtime.list_vaults(),
+                "version": VERSION,
             }
         )
 

@@ -30,5 +30,5 @@ def _load(name: str):
     return module
 
 
-for _name in ("vault", "share_token", "render", "canvas"):
+for _name in ("const", "maps", "vault", "share_token", "render", "canvas"):
     _load(_name)

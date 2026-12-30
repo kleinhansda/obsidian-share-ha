@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 
 import pytest
 
-from obsidian_share import canvas, render, share_token, vault as v
+from obsidian_share import canvas, maps, render, share_token, vault as v
 
 
 # -- Token -----------------------------------------------------------------
@@ -248,3 +250,71 @@ def test_embedded_pdf_stays_private():
     public = _render("![[x.pdf]] [[x.pdf]]", files=files)
     assert public.embeds == [] and "href" not in public.html
     assert _render("![[x.pdf]]", mode=render.MODE_PANEL, files=files).html.count('data-note="x.pdf"') == 1
+
+
+# -- Karten ----------------------------------------------------------------
+
+MAP_NOTE = '''---
+tags: [Reise]
+---
+- [Dom](geo:47.79,13.04) tag:stadt
+- [See](geo:47.80,13.27) tag:umland
+
+```geojson
+{"type":"Feature","properties":{"name":"Weg","color":"#5b9bd5","x":"<b>"},"geometry":{"type":"LineString","coordinates":[[13.04,47.79],[13.27,47.80]]}}
+```
+tag:umland
+
+```mapview
+{"query": "%s", "autoFit": true, "embeddedHeight": 450}
+```
+'''
+
+
+def _maps(query):
+    out = _render(MAP_NOTE % query.replace('"', '\\"')).html
+    found = re.findall(r'data-map="([^"]*)"', out)
+    return out, [json.loads(html.unescape(blob)) for blob in found]
+
+
+@pytest.mark.parametrize(
+    ("query", "names", "shapes"),
+    [
+        ('path:"Ordner/Notiz" AND tag:#umland', ["See"], 1),
+        ("tag:#stadt OR name:see", ["Dom", "See"], 0),
+        ("NOT (tag:#stadt)", ["See"], 1),
+        ("tag:#Reise", ["Dom", "See"], 1),
+        ("tag:#um*", ["See"], 1),
+        ("", ["Dom", "See"], 1),
+        ('path:"$filename$"', ["Dom", "See"], 1),
+    ],
+)
+def test_map_query(query, names, shapes):
+    out, (data,) = _maps(query)
+    assert [m[2] for m in data["markers"]] == names and len(data["shapes"]) == shapes
+    assert "height:450px" in out and "tag:" not in re.sub(r'data-map="[^"]*"', "", out)
+
+
+def test_map_messages():
+    assert "nicht unterstützt" in _maps("linkedto:x")[0]
+    assert "nicht unterstützt" in _maps("tag:#a AND")[0]
+    assert "Keine passenden Orte" in _maps("tag:#reise")[0]  # Groß-/Kleinschreibung zählt
+    assert "kein gültiges JSON" in _render("```mapview\n{\n```").html
+    assert _render("```python\nx\n```").html.startswith("<pre>")
+
+
+def test_map_is_escaped_and_cleaned():
+    evil = '"><script>alert(1)</script>'
+    out = _render(f"[{evil}](geo:1,2)\n\n```mapview\n{{}}\n```").html
+    assert "<script" not in out
+    bad = {"type": "Feature", "properties": {"color": evil, "onclick": "x"},
+           "geometry": {"type": "Point", "coordinates": [1, 2]}}
+    assert maps.clean_geojson(bad)[0]["properties"] == {}
+    for geometry in ({"type": "Point", "coordinates": ["a"]}, {"type": "X"}, {"type": "Point", "coordinates": [1, 999]}):
+        assert maps.clean_geojson(geometry) == []
+
+
+def test_geojson_alone_becomes_map():
+    text = MAP_NOTE.split("```mapview")[0]
+    assert _render(text).html.count('class="osmap"') == 1
+    assert "openstreetmap.org/?mlat=47.79" in _render(text).html

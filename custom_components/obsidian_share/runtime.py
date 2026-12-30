@@ -243,8 +243,8 @@ class ShareRuntime:
             return None
         return await self.hass.async_add_executor_job(self._load_public_pdf, token)
 
-    async def async_public_page(self, token: str) -> tuple[str, bool] | None:
-        """(HTML, mit Zoom-Skript) oder None."""
+    async def async_public_page(self, token: str) -> tuple[str, str] | None:
+        """(HTML, Art der Seite: note, map oder canvas) oder None."""
         loaded = await self.hass.async_add_executor_job(self._load_public, token)
         if loaded is None:
             return None
@@ -257,8 +257,8 @@ class ShareRuntime:
         title = posixpath.splitext(posixpath.basename(rel))[0]
         if file_kind(rel):
             page = canvas_page(title, rendered, expires_text, CANVAS_CSS, CANVAS_SCRIPT)
-            return page, True
-        return public_page(title, rendered, expires_text), False
+            return page, "canvas"
+        return public_page(title, rendered, expires_text), "map" if rendered.has_map else "note"
 
     def _load_public_image(self, token: str, idx: int) -> tuple[bytes, str] | None:
         # Freigabe bei jedem Abruf prüfen, auch wenn die Bilderliste gemerkt ist

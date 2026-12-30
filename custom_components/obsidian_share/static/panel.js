@@ -4,7 +4,23 @@
 // ETag-Konflikterkennung und Freigabe-Dialog. Das HTML der Notizen kommt
 // bereits bereinigt vom Server (markdown-it mit html=False).
 
-import "./canvas_view.js?v=0.4.0";
+import "./canvas_view.js?v=0.5.0";
+
+// Version steckt in der eigenen Adresse (panel.js?v=…)
+const VERSION = new URL(import.meta.url).searchParams.get("v");
+const STATIC = new URL(".", import.meta.url).pathname;
+let leaflet = null;
+const loadLeaflet = () => (leaflet ??= (async () => {
+  for (const file of ["leaflet/leaflet.js", "map_view.js"]) {
+    await new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = `${STATIC}${file}?v=${VERSION}`;
+      s.onload = ok;
+      s.onerror = fail;
+      document.head.appendChild(s);
+    });
+  }
+})().catch((e) => { leaflet = null; throw e; }));
 
 const API = "/api/obsidian_share";
 const KINDS = { canvas: "Canvas", pdf: "PDF", image: "Bild" };
@@ -58,6 +74,11 @@ const STYLE = `
 .content.wide .cv{height:calc(100vh - 220px);min-height:320px;border:1px solid var(--divider-color);border-radius:10px}
 .note-html iframe.pdf{width:100%;height:calc(100vh - 260px);min-height:360px;border:1px solid var(--divider-color);border-radius:10px;background:#fff}
 .side label{margin:0 12px 8px;font-size:13px;color:var(--secondary-text-color)}
+.osmap{border:1px solid var(--divider-color);border-radius:8px;margin:1em 0;z-index:0}
+.note-html .osmap img{max-width:none}
+.update{display:flex;gap:10px;align-items:center;justify-content:center;padding:8px;background:var(--warning-color,#ffa600);color:#000;font-size:14px}
+.update[hidden]{display:none}
+.wrap{position:relative}
 .check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:14px}
 .kind{font-size:11px;color:var(--secondary-text-color);flex:none}
 .empty{color:var(--secondary-text-color);text-align:center;margin-top:20vh}
@@ -175,6 +196,7 @@ class ObsidianSharePanel extends HTMLElement {
         <span class="title" id="title">Obsidian</span>
         <button id="reload" title="Neu laden">↻</button>
       </div>
+      <div class="update" id="update" hidden>Neue Version installiert <button class="btn" id="refresh">Seite neu laden</button></div>
       <div class="wrap">
         <div class="side">
           <select id="vault" hidden aria-label="Vault"></select>
@@ -200,6 +222,7 @@ class ObsidianSharePanel extends HTMLElement {
       if (!this._guard()) { e.target.value = this._vault; return; }
       this._switchVault(e.target.value);
     });
+    $("refresh").addEventListener("click", () => this._guard() && window.location.reload());
     $("back").addEventListener("click", () => this._guard() && this._showList());
     $("reload").addEventListener("click", () => this._guard() && this._reload());
     $("tree").addEventListener("click", (e) => this._onTreeClick(e));
@@ -276,6 +299,7 @@ class ObsidianSharePanel extends HTMLElement {
     this._notes = res.data.notes || [];
     this._canEdit = !!res.data.can_edit;
     this._vaults = res.data.vaults || [];
+    this.shadowRoot.getElementById("update").hidden = !VERSION || !res.data.version || res.data.version === VERSION;
     this._renderVaults();
     this._renderTree();
     const wanted = new URLSearchParams(window.location.search).get("note") || (this._note && this._note.path) || store.get(this._key("last"));
@@ -430,6 +454,23 @@ class ObsidianSharePanel extends HTMLElement {
       ${actions}${this._shareOpen ? this._shareCard() : ""}${toc}
       <article class="note-html">${n.html}</article></div>`;
     for (const el of main.querySelectorAll(".cv")) globalThis.obsidianShareCanvas(el);
+    if (main.querySelector(".osmap")) this._renderMaps(main);
+  }
+
+  async _renderMaps(main) {
+    if (!this.shadowRoot.getElementById("leaflet-css")) {
+      const css = document.createElement("link");
+      css.id = "leaflet-css";
+      css.rel = "stylesheet";
+      css.href = `${STATIC}leaflet/leaflet.css?v=${VERSION}`;
+      this.shadowRoot.prepend(css);
+    }
+    try {
+      await loadLeaflet();
+      globalThis.obsidianShareMaps(main);
+    } catch (_) {
+      for (const el of main.querySelectorAll(".osmap")) el.textContent = "Karte konnte nicht geladen werden.";
+    }
   }
 
   _shareCard() {

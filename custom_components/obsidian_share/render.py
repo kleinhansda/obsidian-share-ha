@@ -16,10 +16,13 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
+from markdown_it.renderer import RendererHTML
 from markdown_it.rules_core import StateCore
 from markdown_it.rules_inline import StateInline
 from mdit_py_plugins.tasklists import tasklists_plugin
 
+from . import maps
+from .const import STATIC_URL, VERSION
 from .vault import CANVAS_SUFFIX, IMAGE_TYPES, NOTE_SUFFIX, PDF_SUFFIX, FileIndex, split_frontmatter
 
 MODE_PUBLIC = "public"
@@ -45,6 +48,8 @@ class RenderContext:
     image_url: Callable[[int, str], str]
     embeds: list[str] = field(default_factory=list)
     toc: list[dict] = field(default_factory=list)
+    maps: maps.MapData | None = None  # nur bei Notizen, nicht in Canvas-Karten
+    has_mapview: bool = False
 
     @property
     def note_dir(self) -> str:
@@ -58,6 +63,7 @@ class Rendered:
     html: str
     toc: list[dict]
     embeds: list[str]
+    has_map: bool = False
 
 
 def slugify(text: str) -> str:
@@ -211,6 +217,8 @@ def _classify_link(href: str, ctx: RenderContext) -> dict:
     if _SCHEME_RE.match(href):
         if href.lower().startswith(("http://", "https://", "mailto:")):
             return {"kind": "external"}
+        if point := maps.geo_href(href):
+            return {"kind": "geo", "href": maps.osm_url(*point)}
         return {"kind": "text"}
     parts = urlsplit(href)
     path = unquote(parts.path)
@@ -224,11 +232,25 @@ def _classify_link(href: str, ctx: RenderContext) -> dict:
     return {"kind": "text"}
 
 
+_MAP_TAGS_RE = re.compile(rf"^[ \t]*{maps.TAGS}+")
+
+
+def _fence_lang(tok) -> str:
+    return tok.info.strip().lower() if tok.type == "fence" else ""
+
+
 def _post_rule(state: StateCore) -> None:
     ctx: RenderContext = state.env["ctx"]
     seen: dict[str, int] = {}
     tokens = state.tokens
+    ctx.has_mapview = any(_fence_lang(t) == "mapview" for t in tokens)
     for i, tok in enumerate(tokens):
+        if _fence_lang(tok) == "geojson" and ctx.maps and i + 3 < len(tokens):
+            # Tag-Zeile direkt unter dem GeoJSON-Block gehört zur Karte
+            para, inline = tokens[i + 1], tokens[i + 2]
+            if para.type == "paragraph_open" and _MAP_TAGS_RE.sub("", inline.content) == "":
+                para.hidden = tokens[i + 3].hidden = True
+                inline.children = []
         if tok.type == "heading_open" and i + 1 < len(tokens):
             text = _plain_heading(tokens[i + 1].content)
             base = slugify(text)
@@ -239,13 +261,19 @@ def _post_rule(state: StateCore) -> None:
             ctx.toc.append({"level": int(tok.tag[1]), "text": text, "id": sid})
         elif tok.type == "inline" and tok.children:
             stack: list[dict] = []
+            after_geo = False
             for child in tok.children:
+                if child.type == "text" and after_geo and child.content:
+                    # „tag:abc“ hinter einem geo:-Link steuert nur die Kartenabfrage
+                    child.content = _MAP_TAGS_RE.sub("", child.content)
+                after_geo = False
                 if child.type == "link_open":
                     info = _classify_link(str(child.attrGet("href") or ""), ctx)
                     child.meta = {**(child.meta or {}), "os": info}
                     stack.append(info)
                 elif child.type == "link_close":
                     child.meta = {**(child.meta or {}), "os": stack.pop() if stack else {}}
+                    after_geo = child.meta["os"].get("kind") == "geo"
 
 
 # -- Renderer --------------------------------------------------------------
@@ -310,7 +338,9 @@ def _r_link_open(self, tokens, idx, options, env) -> str:
     tok = tokens[idx]
     info = (tok.meta or {}).get("os", {})
     kind = info.get("kind")
-    if kind == "external":
+    if kind == "geo":
+        tok.attrSet("href", info["href"])
+    if kind in ("external", "geo"):
         tok.attrSet("target", "_blank")
         tok.attrSet("rel", "noopener noreferrer nofollow")
         return self.renderToken(tokens, idx, options, env)
@@ -329,7 +359,7 @@ def _r_link_close(self, tokens, idx, options, env) -> str:
     ctx: RenderContext = env["ctx"]
     info = (tokens[idx].meta or {}).get("os", {})
     kind = info.get("kind")
-    if kind in ("external", "anchor"):
+    if kind in ("external", "anchor", "geo"):
         return "</a>"
     if kind == "note" and ctx.mode == MODE_PANEL and info.get("rel"):
         return "</a>"
@@ -360,6 +390,18 @@ def _r_image(self, tokens, idx, options, env) -> str:
     return f'<span class="missing">{esc(alt or path)}</span>'
 
 
+def _r_fence(self, tokens, idx, options, env) -> str:
+    ctx: RenderContext = env["ctx"]
+    lang = _fence_lang(tokens[idx])
+    if ctx.maps is not None:
+        if lang == "mapview":
+            return maps.mapview_html(tokens[idx].content, ctx.maps)
+        if lang == "geojson" and (shapes := maps.parse_geojson(tokens[idx].content)):
+            # Gibt es Karten in der Notiz, erscheint die Form dort
+            return "" if ctx.has_mapview else maps.geojson_html(shapes)
+    return RendererHTML.fence(self, tokens, idx, options, env)
+
+
 def _build() -> MarkdownIt:
     md = MarkdownIt("commonmark", {"html": False, "breaks": True, "linkify": False})
     md.enable(["table", "strikethrough"])
@@ -373,6 +415,7 @@ def _build() -> MarkdownIt:
     md.add_render_rule("link_open", _r_link_open)
     md.add_render_rule("link_close", _r_link_close)
     md.add_render_rule("image", _r_image)
+    md.add_render_rule("fence", _r_fence)
     return md
 
 
@@ -393,10 +436,11 @@ def render_note(
     image_url: Callable[[int, str], str],
 ) -> Rendered:
     """Notiztext (inkl. Frontmatter) rendern."""
-    _, body = split_frontmatter(text)
+    meta, body = split_frontmatter(text)
     ctx = RenderContext(note_rel=note_rel, index=index, mode=mode, image_url=image_url)
+    ctx.maps = maps.collect(strip_comments(body), meta, note_rel)
     out = render_body(body, ctx)
-    return Rendered(html=out, toc=ctx.toc, embeds=ctx.embeds)
+    return Rendered(html=out, toc=ctx.toc, embeds=ctx.embeds, has_map='<div class="osmap"' in out)
 
 
 # -- Öffentliche Seite -----------------------------------------------------
@@ -441,6 +485,7 @@ details.callout>summary{cursor:pointer}
 .callout[data-callout=failure],.callout[data-callout=fail]{--c:233,49,71}
 .callout[data-callout=example]{--c:120,82,238}
 .callout[data-callout=quote],.callout[data-callout=cite]{--c:158,158,158}
+.osmap{border:1px solid var(--line);border-radius:8px;margin:1em 0;z-index:0}
 footer{margin-top:3em;color:var(--muted);font-size:.85em;border-top:1px solid var(--line);
 padding-top:1em}
 """
@@ -464,13 +509,20 @@ def public_page(title: str, rendered: Rendered, expires_text: str | None) -> str
     footer = "Geteilt aus Obsidian"
     if expires_text:
         footer += f" · Link gültig bis {esc(expires_text)}"
+    css = script = ""
+    if rendered.has_map:
+        css = f'<link rel=stylesheet href="{STATIC_URL}/leaflet/leaflet.css?v={VERSION}">'
+        script = "".join(
+            f'<script src="{STATIC_URL}/{name}?v={VERSION}"></script>'
+            for name in ("leaflet/leaflet.js", "map_view.js")
+        )
     return (
         "<!doctype html><html lang=de><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
         '<meta name=robots content="noindex,nofollow">'
-        f"<title>{esc(title)}</title><style>{PUBLIC_CSS}</style></head><body><main>"
+        f"<title>{esc(title)}</title>{css}<style>{PUBLIC_CSS}</style></head><body><main>"
         f'<h1 class="title">{esc(title)}</h1>{toc_html(rendered.toc)}'
-        f"<article>{rendered.html}</article><footer>{footer}</footer></main></body></html>"
+        f"<article>{rendered.html}</article><footer>{footer}</footer></main>{script}</body></html>"
     )
 
 

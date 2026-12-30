@@ -71,6 +71,15 @@ Einstellungen → Geräte & Dienste → Obsidian Share → **Konfigurieren** →
 - Webseiten-Elemente werden als Link gezeigt, PDFs und andere Dateien nur mit Namen.
 - Öffentliche Canvas-Seiten enthalten ein eigenes Skript für Zoom und Verschieben; die CSP erlaubt per Hash nur dieses.
 
+## Karten
+
+Blöcke des Plugins Map View werden in Notizen als Karte angezeigt, im Panel und über öffentliche Links: `mapview`, `geojson` und `[Name](geo:lat,lng) tag:abc`.
+
+- Abfragen: `tag`, `path`, `name`, `AND`, `OR`, `NOT` und Klammern. Andere Operatoren werden mit einem Hinweis übersprungen.
+- Gezeigt werden nur Orte aus der Notiz selbst, damit eine freigegebene Notiz keine Orte aus privaten Notizen verrät.
+- Die Kartenkacheln lädt der Browser direkt von OpenStreetMap. OpenStreetMap sieht dabei die IP-Adresse des Betrachters, den Kartenausschnitt und die Domain, aber nicht den Freigabe-Link.
+- Die Kartenbibliothek [Leaflet](https://leafletjs.com) (BSD-2-Clause) liegt der Integration bei.
+
 ## PDFs und Bilder
 
 PDFs und Bilder (SVG, PNG, JPG, GIF, WebP) aus dem Vault lassen sich im Panel ansehen und einzeln freigeben. Bilder erscheinen im Notizbaum erst mit „Bilder anzeigen“, freigegebene immer.
@@ -105,7 +114,7 @@ Der öffentliche Endpunkt `/api/obsidian_share/s/<token>` ist ohne Login erreich
 - ungültige, abgelaufene und nicht freigegebene Links liefern dieselbe 404-Seite
 - Bilder nur, wenn die freigegebene Notiz sie selbst einbettet, adressiert per Index
 - Roh-HTML in Notizen wird nie ausgegeben, `%%Kommentare%%` werden entfernt, externe Bilder nicht nachgeladen
-- CSP ohne Skripte (Ausnahmen: Canvas- und Bildseiten, siehe oben; PDFs werden ohne Sandbox ausgeliefert, damit die Browser sie anzeigen), SVGs in einer CSP-Sandbox, `Referrer-Policy: no-referrer`, `noindex`
+- CSP ohne Skripte (Ausnahmen: Canvas-, Bild- und Kartenseiten, siehe oben; PDFs werden ohne Sandbox ausgeliefert, damit die Browser sie anzeigen), SVGs in einer CSP-Sandbox, `Referrer-Policy: no-referrer`, `noindex`
 
 ## Hinweise zu Syncthing
 
@@ -128,21 +137,21 @@ Die Tests decken Token, Vault-Abschottung, Frontmatter und Rendering ab und lauf
 
 ## Umsetzungsstand
 
-Version 0.4.0, Stand 30.12.2026.
+Version 0.5.0, Stand 30.12.2026.
 
 **Erledigt**
 
 - Alle Module, Panel, Optionen für Rechte und externe URL, Aktionen `get_link` und `rotate_key`, Übersetzungen (de, en), HACS-Struktur.
-- 34 automatische Tests für `share_token`, `vault`, `render` und `canvas` (Token-Manipulation, Pfad-Ausbrüche, Symlinks, ETag-Konflikt, Frontmatter, XSS-Schutz, Callouts, Wikilinks). Sie laufen in der CI ohne Home Assistant.
+- 44 automatische Tests für `share_token`, `vault`, `render` und `canvas` (Token-Manipulation, Pfad-Ausbrüche, Symlinks, ETag-Konflikt, Frontmatter, XSS-Schutz, Callouts, Wikilinks). Sie laufen in der CI ohne Home Assistant.
 - Panel-Logik in einem simulierten HA (jsdom) durchgespielt: Notizbaum, Öffnen, Teilen, Speichern mit ETag, Wikilink-Navigation.
 
 **Offen**
 
 - [ ] Installation und Test auf einem echten Home Assistant (2026.x): Config Flow, Panel-Registrierung, öffentlicher Link von außen.
-- [ ] Integrationstests in die CI aufnehmen. Version 0.4.0 wurde lokal gegen Home Assistant 2026.2.3 durchgespielt (Optionen, Panel-API, Links, Widerruf), der Test liegt noch nicht im Repo.
+- [ ] Integrationstests in die CI aufnehmen. Version 0.5.0 wurde lokal gegen Home Assistant 2026.2.3 durchgespielt (Optionen, Panel-API, Links, Widerruf), der Test liegt noch nicht im Repo.
 - [ ] Sichtprüfung des Panels im echten Frontend, Desktop und Handy.
 - [ ] Repo-Topics auf GitHub setzen (z. B. `home-assistant`, `hacs`, `obsidian`), sonst schlägt der HACS-Check fehl.
-- [ ] Release `v0.4.0` anlegen, damit HACS Versionen anbietet statt des letzten Commits.
+- [ ] Release `v0.5.0` anlegen, damit HACS Versionen anbietet statt des letzten Commits.
 - [ ] Brand-Icons für die Home-Assistant-Brands-Anzeige (im HACS-Check derzeit ignoriert).
 - [ ] Betrieb: `.os-*.tmp` in die `.stignore` des Vaults und Syncthing-Dateiversionierung aktivieren (siehe oben).
 
