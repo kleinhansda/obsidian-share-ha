@@ -10,7 +10,7 @@ Gedacht als selbst gehostete Alternative zu Share-Diensten: kein zusätzlicher C
 ## Funktionen
 
 - Freigabe per Frontmatter `ha_share: true`. Flag entfernen beendet die Freigabe sofort.
-- Links enthalten einen AES-GCM-verschlüsselten Token (Pfad und Ablauf sind nicht sichtbar, nichts wird gespeichert).
+- Kurze Links (`/api/o/` plus zwölf zufällige Zeichen). Pfad und Ablauf liegen in Home Assistant und sind im Link nicht sichtbar.
 - Aktion `obsidian_share.rotate_key` widerruft alle Links auf einmal.
 - Aktion `obsidian_share.get_link` für Automationen und Skripte (liefert die URL als Antwort).
 - Panel: Notizbaum mit Suche, gerenderte Ansicht mit Inhaltsverzeichnis, Callouts, Wikilinks, eingebetteten Bildern und Aufgaben, Editor mit Konflikterkennung.
@@ -20,11 +20,11 @@ Gedacht als selbst gehostete Alternative zu Share-Diensten: kein zusätzlicher C
 
 ```mermaid
 flowchart TD
-  A["Öffentlicher Link<br>/api/obsidian_share/s/token"] -->|"GET, ohne Login"| B["PublicNoteView<br>PublicImageView"]
+  A["Öffentlicher Link<br>/api/o/id"] -->|"GET, ohne Login"| B["PublicNoteView<br>PublicImageView"]
   P["Panel<br>static/panel.js"] -->|"HA-Token"| D["TreeView, NoteView<br>ShareView, FileView"]
   B --> R["runtime.py<br>Rechte, Links, Rendern"]
   D --> R
-  R --> T["share_token.py<br>AES-GCM-Token"]
+  R --> T["share_token.py<br>Link-IDs, alte Token"]
   R --> M["render.py<br>Markdown zu HTML"]
   R --> V["vault.py<br>Dateizugriff, ETag, Frontmatter"]
   V --> F[("Vault-Ordner")]
@@ -37,12 +37,12 @@ flowchart TD
 | `config_flow.py` | Vault-Pfad beim Einrichten, Optionen für Rechte und externe URL |
 | `views.py` | HTTP-Endpunkte: zwei öffentliche (Notiz, Bild), vier mit HA-Login (Baum, Notiz, Freigabe, Datei) |
 | `runtime.py` | Rechteprüfung, Link-Erzeugung, Rendern für Panel und öffentliche Seite |
-| `share_token.py` | Token aus verschlüsseltem Pfad und Ablauf, nichts wird gespeichert |
+| `share_token.py` | Zufällige Link-IDs; liest außerdem die verschlüsselten Token alter Links |
 | `vault.py` | Abgeschotteter Dateizugriff, atomares Schreiben mit ETag, Frontmatter |
 | `render.py` | Obsidian-Markdown zu HTML ohne Roh-HTML, plus öffentliche Seite |
 | `static/panel.js` | Seitenleisten-Panel als Web Component, ohne Build-Schritt |
 
-Der Schlüssel liegt in `.storage/obsidian_share.key`, nicht im Integrationsordner. Ein Update per HACS lässt Links daher gültig, `rotate_key` oder das Entfernen der Integration macht sie ungültig.
+Die Links liegen in `.storage/obsidian_share.links`, der Schlüssel für Links aus Versionen vor 0.3 in `.storage/obsidian_share.key`, beides nicht im Integrationsordner. Ein Update per HACS lässt Links daher gültig, `rotate_key` oder das Entfernen der Integration macht sie ungültig.
 
 ## Installation (HACS)
 
@@ -52,7 +52,24 @@ Der Schlüssel liegt in `.storage/obsidian_share.key`, nicht im Integrationsordn
 4. Optional in den Optionen: Bearbeiter, Leser und eine abweichende externe URL für Links.
 
 > [!WARNING]
-> Wenn die Integration vorher manuell nach `/config/custom_components/obsidian_share/` kopiert wurde, ersetzt HACS diesen Ordner vollständig. Vorher ein HA-Backup anlegen. Der Schlüssel für die Links liegt in `.storage/obsidian_share.key` und bleibt erhalten, bestehende Links funktionieren also weiter.
+> Wenn die Integration vorher manuell nach `/config/custom_components/obsidian_share/` kopiert wurde, ersetzt HACS diesen Ordner vollständig. Vorher ein HA-Backup anlegen. Links und Schlüssel liegen in `.storage` und bleiben erhalten, bestehende Links funktionieren also weiter.
+
+## Mehrere Vaults
+
+Einstellungen → Geräte & Dienste → Obsidian Share → **Konfigurieren** → „Weitere Vaults“: je Eintrag ein vollständiger Ordnerpfad. Im Panel erscheint dann oben links eine Vault-Auswahl.
+
+- Die Rechte (Bearbeiter, Leser) gelten für **alle** Vaults.
+- Der Ordnername ist die Kennung des Vaults in den Links: Er muss eindeutig sein, und nach einem Umbenennen des Ordners sind dessen Links ungültig.
+- Bestehende Links aus älteren Versionen zeigen weiter auf den Haupt-Vault.
+
+## Canvas
+
+`.canvas`-Dateien werden im Panel und über öffentliche Links angezeigt: Text-, Datei-, Link- und Gruppen-Elemente, Farben, Verbindungen mit Beschriftung, Verschieben und Zoomen (Maus und Touch). Nur Anzeige, keine Bearbeitung.
+
+- Die Freigabe liegt in Home Assistant (`.storage/obsidian_share.canvas_shares`), die Canvas-Datei bleibt unverändert.
+- Eingebettete Notizen erscheinen öffentlich nur mit Titel. Ihr Inhalt wird erst mit der Option „Inhalte … mit veröffentlichen“ im Freigabe-Dialog sichtbar, auch ohne `ha_share: true` in diesen Notizen. Eingebettete Bilder sind immer sichtbar.
+- Webseiten-Elemente werden als Link gezeigt, PDFs und andere Dateien nur mit Namen.
+- Öffentliche Canvas-Seiten enthalten ein eigenes Skript für Zoom und Verschieben; die CSP erlaubt per Hash nur dieses.
 
 ## Benutzung
 
@@ -74,12 +91,12 @@ Die Notiz muss dafür `ha_share: true` im Frontmatter haben.
 
 Der öffentliche Endpunkt `/api/obsidian_share/s/<token>` ist ohne Login erreichbar. Deshalb:
 
-- nur GET, nur Notizen mit `ha_share: true`
+- nur GET, nur Notizen mit `ha_share: true` und in Home Assistant freigegebene Canvas-Dateien
 - Pfade strikt auf den Vault begrenzt, versteckte Ordner (`.obsidian`, `.trash`, `.stfolder`) und Symlinks nach außen unsichtbar
 - ungültige, abgelaufene und nicht freigegebene Links liefern dieselbe 404-Seite
 - Bilder nur, wenn die freigegebene Notiz sie selbst einbettet, adressiert per Index
 - Roh-HTML in Notizen wird nie ausgegeben, `%%Kommentare%%` werden entfernt, externe Bilder nicht nachgeladen
-- CSP ohne Skripte, SVGs in einer CSP-Sandbox, `Referrer-Policy: no-referrer`, `noindex`
+- CSP ohne Skripte (Ausnahme: Canvas-Seiten, siehe oben), SVGs in einer CSP-Sandbox, `Referrer-Policy: no-referrer`, `noindex`
 
 ## Hinweise zu Syncthing
 
@@ -102,21 +119,21 @@ Die Tests decken Token, Vault-Abschottung, Frontmatter und Rendering ab und lauf
 
 ## Umsetzungsstand
 
-Version 0.2.0, Stand 18.10.2026.
+Version 0.3.0, Stand 30.12.2026.
 
 **Erledigt**
 
 - Alle Module, Panel, Optionen für Rechte und externe URL, Aktionen `get_link` und `rotate_key`, Übersetzungen (de, en), HACS-Struktur.
-- 23 automatische Tests für `share_token`, `vault` und `render` (Token-Manipulation, Pfad-Ausbrüche, Symlinks, ETag-Konflikt, Frontmatter, XSS-Schutz, Callouts, Wikilinks). Sie laufen in der CI ohne Home Assistant.
+- 32 automatische Tests für `share_token`, `vault`, `render` und `canvas` (Token-Manipulation, Pfad-Ausbrüche, Symlinks, ETag-Konflikt, Frontmatter, XSS-Schutz, Callouts, Wikilinks). Sie laufen in der CI ohne Home Assistant.
 - Panel-Logik in einem simulierten HA (jsdom) durchgespielt: Notizbaum, Öffnen, Teilen, Speichern mit ETag, Wikilink-Navigation.
 
 **Offen**
 
 - [ ] Installation und Test auf einem echten Home Assistant (2026.x): Config Flow, Panel-Registrierung, öffentlicher Link von außen.
-- [ ] Integrationstests gegen Home Assistant. `__init__.py`, `config_flow.py`, `views.py` und `runtime.py` sind bisher nur syntaktisch geprüft, nicht automatisch getestet.
+- [ ] Integrationstests in die CI aufnehmen. Version 0.3.0 wurde lokal gegen Home Assistant 2026.2.3 durchgespielt (Optionen, Panel-API, Links, Widerruf), der Test liegt noch nicht im Repo.
 - [ ] Sichtprüfung des Panels im echten Frontend, Desktop und Handy.
 - [ ] Repo-Topics auf GitHub setzen (z. B. `home-assistant`, `hacs`, `obsidian`), sonst schlägt der HACS-Check fehl.
-- [ ] Release `v0.2.0` anlegen, damit HACS Versionen anbietet statt des letzten Commits.
+- [ ] Release `v0.3.0` anlegen, damit HACS Versionen anbietet statt des letzten Commits.
 - [ ] Brand-Icons für die Home-Assistant-Brands-Anzeige (im HACS-Check derzeit ignoriert).
 - [ ] Betrieb: `.os-*.tmp` in die `.stignore` des Vaults und Syncthing-Dateiversionierung aktivieren (siehe oben).
 

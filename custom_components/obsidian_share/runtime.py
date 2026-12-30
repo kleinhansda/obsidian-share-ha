@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import base64
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import hashlib
+from pathlib import Path
 import posixpath
+import re
+import secrets
 import time
 from urllib.parse import quote
 
@@ -17,11 +22,24 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import share_token
-from .const import API_BASE, CONF_EDITORS, CONF_EXTERNAL_URL, CONF_READERS
-from .render import MODE_PANEL, MODE_PUBLIC, Rendered, public_page, render_note
-from .vault import NotFound, Vault, VaultError, is_shared, split_frontmatter
+from .canvas import CANVAS_CSS, CanvasError, render_canvas
+from .const import API_BASE, CONF_EDITORS, CONF_EXTERNAL_URL, CONF_READERS, SHORT_BASE
+from .render import MODE_PANEL, MODE_PUBLIC, Rendered, canvas_page, esc, public_page, render_note
+from .vault import NotFound, Vault, VaultError, is_canvas, is_shared, split_frontmatter
 
 PANEL_IMAGE_TTL = timedelta(hours=2)
+EMBED_CACHE_TTL = 120
+EMBED_CACHE_MAX = 64
+
+# Beim Import gelesen (HA importiert Integrationen im Executor). Der Hash erlaubt
+# in der CSP genau dieses eine Skript.
+CANVAS_SCRIPT = (
+    (Path(__file__).parent / "static" / "canvas_view.js").read_text(encoding="utf-8")
+    + '\ndocument.querySelectorAll(".cv").forEach((el) => globalThis.obsidianShareCanvas(el));\n'
+)
+CANVAS_SCRIPT_HASH = base64.b64encode(
+    hashlib.sha256(CANVAS_SCRIPT.encode("utf-8")).digest()
+).decode("ascii")
 
 
 @dataclass
@@ -30,9 +48,57 @@ class ShareRuntime:
 
     hass: HomeAssistant
     entry: ConfigEntry
-    vault: Vault
+    vaults: dict[str, Vault]  # "" = Haupt-Vault, sonst Ordnername
     key: bytes
     store: Store
+    link_store: Store
+    links: dict[str, dict]  # Kurz-ID → {"v": Vault, "p": Pfad, "e": Ablauf}
+    canvas_store: Store
+    canvas_shares: dict[str, dict[str, dict]]  # Vault → Pfad → {"embed": bool}
+    _embed_cache: dict[str, tuple[float, list[str]]] = field(default_factory=dict)
+
+    # -- Vaults ------------------------------------------------------------
+
+    def vault_id(self, name: str | None) -> str:
+        """Angabe aus API/Aktion in die interne Vault-ID übersetzen."""
+        if not name or name == self.vaults[""].name:
+            return ""
+        if name not in self.vaults:
+            raise NotFound
+        return name
+
+    def list_vaults(self) -> list[dict[str, str]]:
+        return [{"id": vid, "name": vault.name} for vid, vault in self.vaults.items()]
+
+    # -- Freigabestatus ----------------------------------------------------
+
+    def check_shared(self, vid: str, rel: str) -> bool:
+        """Blockierend: Ist die Datei freigegeben? Wirft VaultError, wenn sie fehlt."""
+        vault = self.vaults[vid]
+        if is_canvas(rel):
+            vault.read_canvas(rel)
+            return rel in self.canvas_shares.get(vid, {})
+        text, _ = vault.read_note(rel)
+        return is_shared(split_frontmatter(text)[0])
+
+    async def async_set_canvas_share(self, vid: str, rel: str, enabled: bool, embed: bool) -> None:
+        """Canvas-Freigabe in HA speichern (die .canvas-Datei bleibt unverändert)."""
+        shares = self.canvas_shares.setdefault(vid, {})
+        if enabled:
+            shares[rel] = {"embed": embed}
+        else:
+            shares.pop(rel, None)
+        self._embed_cache.clear()
+        await self.canvas_store.async_save(self.canvas_shares)
+
+    def list_notes(self, vid: str) -> list[dict]:
+        """Blockierend: Notizen und Canvas-Dateien eines Vaults."""
+        notes = self.vaults[vid].list_notes()
+        shares = self.canvas_shares.get(vid, {})
+        for note in notes:
+            if note.get("canvas"):
+                note["shared"] = note["path"] in shares
+        return notes
 
     # -- Rechte ------------------------------------------------------------
 
@@ -56,40 +122,108 @@ class ShareRuntime:
         except NoURLAvailableError:
             return ""
 
-    def make_link(self, rel: str, days: int | None) -> tuple[str, int | None]:
-        expires = int(time.time() + days * 86400) if days else None
-        token = share_token.encode(self.key, rel, expires)
-        return f"{self.base_url()}{API_BASE}/s/{token}", expires
+    async def async_make_link(self, vid: str, rel: str, days: int | None) -> tuple[str, int | None]:
+        """Kurzlink anlegen; ein unbegrenzter Link wird je Datei wiederverwendet."""
+        now = time.time()
+        expires = int(now + days * 86400) if days else None
+        for old in [i for i, link in self.links.items() if link["e"] and now > link["e"]]:
+            del self.links[old]
+        wanted = {"v": vid, "p": rel, "e": expires}
+        link_id = next((i for i, link in self.links.items() if link == wanted), None)
+        if link_id is None:
+            link_id = share_token.new_id()
+            self.links[link_id] = wanted
+        await self.link_store.async_save(self.links)
+        return f"{self.base_url()}{SHORT_BASE}/{link_id}", expires
+
+    async def async_drop_links(self, vid: str, rel: str) -> None:
+        """Alle Kurzlinks einer Datei löschen."""
+        gone = [i for i, link in self.links.items() if link["v"] == vid and link["p"] == rel]
+        for link_id in gone:
+            del self.links[link_id]
+        if gone:
+            await self.link_store.async_save(self.links)
+
+    def _decode(self, token: str) -> tuple[str, int | None, str] | None:
+        """Kurz-ID oder alten Token auflösen → (Pfad, Ablauf, Vault)."""
+        if link := self.links.get(token):
+            if link["e"] and time.time() > link["e"]:
+                return None
+            return link["p"], link["e"], link["v"]
+        return share_token.decode(self.key, token, time.time())
 
     async def async_rotate_key(self) -> None:
+        """Alle Links widerrufen: kurze löschen, alte per neuem Schlüssel."""
         self.key = share_token.new_key()
+        self.links.clear()
         await self.store.async_save({"key": self.key.hex()})
+        await self.link_store.async_save(self.links)
 
     # -- Öffentlich --------------------------------------------------------
 
-    def _load_public(self, token: str) -> tuple[str, Rendered, int | None] | None:
-        """Blockierend: Token prüfen, Notiz laden, Freigabe prüfen, rendern."""
-        decoded = share_token.decode(self.key, token, time.time())
+    def _note_reader(self, vault: Vault):
+        def read(rel: str) -> str | None:
+            try:
+                return vault.read_note(rel)[0]
+            except VaultError:
+                return None
+
+        return read
+
+    def _open_public(self, token: str) -> tuple[str, str, int | None] | None:
+        """Blockierend: Token und Freigabe prüfen → (Vault, Pfad, Ablauf)."""
+        decoded = self._decode(token)
         if decoded is None:
             return None
-        rel, expires = decoded
+        rel, expires, vid = decoded
+        if vid not in self.vaults:
+            return None
         try:
-            text, _ = self.vault.read_note(rel)
+            shared = self.check_shared(vid, rel)
         except VaultError:
             return None
-        meta, _ = split_frontmatter(text)
-        if not is_shared(meta):
+        return (vid, rel, expires) if shared else None
+
+    def _load_public(self, token: str) -> tuple[str, Rendered, int | None] | None:
+        """Blockierend: Token prüfen, Datei laden und rendern."""
+        opened = self._open_public(token)
+        if opened is None:
             return None
-        rendered = render_note(
-            text,
-            note_rel=rel,
-            index=self.vault.file_index(),
-            mode=MODE_PUBLIC,
-            image_url=lambda i, _rel: f"{API_BASE}/s/{token}/img/{i}",
-        )
+        vid, rel, expires = opened
+        vault = self.vaults[vid]
+
+        def image_url(i: int, _rel: str) -> str:
+            return f"{API_BASE}/s/{token}/img/{i}"
+
+        try:
+            if is_canvas(rel):
+                embed = self.canvas_shares.get(vid, {}).get(rel, {}).get("embed", False)
+                rendered = render_canvas(
+                    vault.read_canvas(rel)[0],
+                    canvas_rel=rel,
+                    index=vault.file_index(),
+                    mode=MODE_PUBLIC,
+                    image_url=image_url,
+                    read_note=self._note_reader(vault) if embed else None,
+                )
+            else:
+                rendered = render_note(
+                    vault.read_note(rel)[0],
+                    note_rel=rel,
+                    index=vault.file_index(),
+                    mode=MODE_PUBLIC,
+                    image_url=image_url,
+                )
+        except (VaultError, CanvasError):
+            return None
+        # Bilderliste kurz merken, sonst würde jedes Bild alles neu rendern
+        while len(self._embed_cache) >= EMBED_CACHE_MAX:
+            self._embed_cache.pop(next(iter(self._embed_cache), None), None)
+        self._embed_cache[token] = (time.monotonic(), rendered.embeds)
         return rel, rendered, expires
 
-    async def async_public_page(self, token: str) -> str | None:
+    async def async_public_page(self, token: str) -> tuple[str, bool] | None:
+        """(HTML, ist Canvas) oder None."""
         loaded = await self.hass.async_add_executor_job(self._load_public, token)
         if loaded is None:
             return None
@@ -100,17 +234,28 @@ class ShareRuntime:
                 datetime.fromtimestamp(expires, dt_util.UTC)
             ).strftime("%d.%m.%Y %H:%M")
         title = posixpath.splitext(posixpath.basename(rel))[0]
-        return public_page(title, rendered, expires_text)
+        if is_canvas(rel):
+            page = canvas_page(title, rendered, expires_text, CANVAS_CSS, CANVAS_SCRIPT)
+            return page, True
+        return public_page(title, rendered, expires_text), False
 
     def _load_public_image(self, token: str, idx: int) -> tuple[bytes, str] | None:
-        loaded = self._load_public(token)
-        if loaded is None:
+        # Freigabe bei jedem Abruf prüfen, auch wenn die Bilderliste gemerkt ist
+        opened = self._open_public(token)
+        if opened is None:
             return None
-        _, rendered, _ = loaded
-        if not 0 <= idx < len(rendered.embeds):
+        cached = self._embed_cache.get(token)
+        if cached and time.monotonic() - cached[0] < EMBED_CACHE_TTL:
+            embeds = cached[1]
+        else:
+            loaded = self._load_public(token)
+            if loaded is None:
+                return None
+            embeds = loaded[1].embeds
+        if not 0 <= idx < len(embeds):
             return None
         try:
-            return self.vault.read_image(rendered.embeds[idx])
+            return self.vaults[opened[0]].read_image(embeds[idx])
         except VaultError:
             return None
 
@@ -119,19 +264,56 @@ class ShareRuntime:
 
     # -- Panel -------------------------------------------------------------
 
-    def _load_panel(self, rel: str):
-        text, etag = self.vault.read_note(rel)
-        return text, etag, self.vault.file_index()
+    async def async_panel_note(self, vid: str, rel: str) -> dict:
+        """Notiz/Canvas fürs Panel: Rohtext, ETag, HTML. Wirft NotFound."""
+        vault = self.vaults[vid]
+        canvas = is_canvas(rel)
 
-    async def async_panel_note(self, rel: str) -> dict:
-        """Notiz fürs Panel: Rohtext, ETag, HTML. Wirft NotFound."""
-        text, etag, index = await self.hass.async_add_executor_job(self._load_panel, rel)
+        def load():
+            text, etag = vault.read_canvas(rel) if canvas else vault.read_note(rel)
+            return text, etag, vault.file_index()
+
+        text, etag, index = await self.hass.async_add_executor_job(load)
 
         def image_url(_idx: int, img_rel: str) -> str:
             # Signierte URL, weil <img> keinen Auth-Header senden kann
-            return async_sign_path(
-                self.hass, f"{API_BASE}/file?path={quote(img_rel, safe='')}", PANEL_IMAGE_TTL
-            )
+            query = f"path={quote(img_rel, safe='')}"
+            if vid:
+                query += f"&vault={quote(vid, safe='')}"
+            return async_sign_path(self.hass, f"{API_BASE}/file?{query}", PANEL_IMAGE_TTL)
+
+        if canvas:
+            # Liest eingebettete Notizen, deshalb im Executor. Bild-URLs erst danach
+            # signieren: async_sign_path gehört in den Event-Loop.
+            images: list[str] = []
+            marker = secrets.token_hex(12)
+
+            def placeholder(idx: int, img_rel: str) -> str:
+                if idx == len(images):
+                    images.append(img_rel)
+                return f"{marker}-{idx}-"
+
+            try:
+                rendered = await self.hass.async_add_executor_job(
+                    lambda: render_canvas(
+                        text, canvas_rel=rel, index=index, mode=MODE_PANEL,
+                        image_url=placeholder, read_note=self._note_reader(vault),
+                    )
+                )
+                body = re.sub(
+                    rf"{marker}-(\d+)-",
+                    lambda m: esc(image_url(0, images[int(m.group(1))])),
+                    rendered.html,
+                )
+                html = f"<style>{CANVAS_CSS}</style>{body}"
+            except CanvasError:
+                html = '<p class="missing">Diese Canvas-Datei ist beschädigt und lässt sich nicht anzeigen.</p>'
+            share = self.canvas_shares.get(vid, {}).get(rel)
+            return {
+                "path": rel, "text": "", "etag": etag, "html": html, "toc": [],
+                "canvas": True, "shared": share is not None,
+                "embed": bool(share and share.get("embed")),
+            }
 
         rendered = render_note(
             text, note_rel=rel, index=index, mode=MODE_PANEL, image_url=image_url

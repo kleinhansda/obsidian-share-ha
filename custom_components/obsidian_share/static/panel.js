@@ -4,7 +4,10 @@
 // ETag-Konflikterkennung und Freigabe-Dialog. Das HTML der Notizen kommt
 // bereits bereinigt vom Server (markdown-it mit html=False).
 
+import "./canvas_view.js?v=0.3.0";
+
 const API = "/api/obsidian_share";
+const baseName = (path) => path.split("/").pop().replace(/\.(md|canvas)$/i, "");
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -34,6 +37,7 @@ const STYLE = `
   background:var(--card-background-color)}
 .side input{margin:10px;padding:9px 12px;border-radius:8px;border:1px solid var(--divider-color);
   background:var(--primary-background-color);color:var(--primary-text-color);font-size:15px}
+.side #vault{margin:10px 10px 0}
 .tree{flex:1;overflow:auto;padding:0 6px 24px;font-size:14px}
 .tree details>summary{list-style:none;cursor:pointer;padding:5px 6px;border-radius:6px;color:var(--secondary-text-color);
   font-weight:500;user-select:none}
@@ -49,6 +53,10 @@ const STYLE = `
 .badge{font-size:11px;padding:1px 6px;border-radius:9px;background:var(--success-color,#43a047);color:#fff;flex:none}
 .main{flex:1;overflow:auto;min-width:0}
 .content{max-width:820px;margin:0 auto;padding:20px 20px 80px}
+.content.wide{max-width:none}
+.content.wide .cv{height:calc(100vh - 220px);min-height:320px;border:1px solid var(--divider-color);border-radius:10px}
+.check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:14px}
+.kind{font-size:11px;color:var(--secondary-text-color);flex:none}
 .empty{color:var(--secondary-text-color);text-align:center;margin-top:20vh}
 .path{color:var(--secondary-text-color);font-size:13px;word-break:break-all}
 h1.title{font-size:1.8em;line-height:1.25;margin:.2em 0 .6em}
@@ -111,6 +119,8 @@ class ObsidianSharePanel extends HTMLElement {
     super();
     this._hass = null;
     this._narrow = false;
+    this._vault = new URLSearchParams(window.location.search).get("vault") ?? store.get("vault") ?? "";
+    this._vaults = [];
     this._notes = [];
     this._canEdit = false;
     this._note = null; // {path,text,etag,html,toc,shared,can_edit}
@@ -120,10 +130,17 @@ class ObsidianSharePanel extends HTMLElement {
     this._link = null;
     this._msg = null;
     this._filter = "";
-    this._openDirs = new Set(JSON.parse(store.get("open_dirs") || "[]"));
+    this._loadOpenDirs();
     this.attachShadow({ mode: "open" });
     this._onBeforeUnload = (e) => { if (this._dirty) { e.preventDefault(); e.returnValue = ""; } };
   }
+
+  // Haupt-Vault behält die bisherigen Schlüssel, weitere bekommen einen Zusatz
+  _key(name) { return this._vault ? `${name}.${this._vault}` : name; }
+
+  _loadOpenDirs() { this._openDirs = new Set(JSON.parse(store.get(this._key("open_dirs")) || "[]")); }
+
+  _q(path) { return `path=${encodeURIComponent(path)}${this._vault ? `&vault=${encodeURIComponent(this._vault)}` : ""}`; }
 
   set hass(hass) {
     const first = !this._hass;
@@ -157,6 +174,7 @@ class ObsidianSharePanel extends HTMLElement {
       </div>
       <div class="wrap">
         <div class="side">
+          <select id="vault" hidden aria-label="Vault"></select>
           <input id="search" type="search" placeholder="Notizen suchen …" autocomplete="off">
           <div class="tree" id="tree"></div>
         </div>
@@ -168,6 +186,10 @@ class ObsidianSharePanel extends HTMLElement {
     this._menu.narrow = this._narrow;
     $("menu").appendChild(this._menu);
     $("search").addEventListener("input", (e) => { this._filter = e.target.value.trim().toLowerCase(); this._renderTree(); });
+    $("vault").addEventListener("change", (e) => {
+      if (!this._guard()) { e.target.value = this._vault; return; }
+      this._switchVault(e.target.value);
+    });
     $("back").addEventListener("click", () => this._guard() && this._showList());
     $("reload").addEventListener("click", () => this._guard() && this._reload());
     $("tree").addEventListener("click", (e) => this._onTreeClick(e));
@@ -198,8 +220,44 @@ class ObsidianSharePanel extends HTMLElement {
     return true;
   }
 
+  _tree() { return this._api("GET", `tree${this._vault ? `?vault=${encodeURIComponent(this._vault)}` : ""}`); }
+
+  _switchVault(vault) {
+    this._vault = vault;
+    store.set("vault", vault);
+    this._loadOpenDirs();
+    this._note = null;
+    this._editing = false;
+    this._msg = null;
+    this._setUrl(null);
+    this._showList();
+    this._renderMain();
+    this._reload();
+  }
+
+  _setUrl(path) {
+    const url = new URL(window.location.href);
+    if (path) url.searchParams.set("note", path); else url.searchParams.delete("note");
+    if (this._vault) url.searchParams.set("vault", this._vault); else url.searchParams.delete("vault");
+    window.history.replaceState(window.history.state, "", url);
+  }
+
+  _renderVaults() {
+    const el = this.shadowRoot.getElementById("vault");
+    el.hidden = this._vaults.length < 2;
+    el.innerHTML = this._vaults.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("");
+    el.value = this._vault;
+  }
+
   async _reload() {
-    const res = await this._api("GET", "tree");
+    let res = await this._tree();
+    if (res.status === 404 && this._vault) {
+      // Gemerkter Vault wurde aus den Optionen entfernt
+      this._vault = "";
+      store.set("vault", "");
+      this._loadOpenDirs();
+      res = await this._tree();
+    }
     if (!res.ok) {
       this._notes = [];
       this._renderTree(res.status === 403 ? "Kein Zugriff. Ein Admin muss dich in den Optionen der Integration eintragen." : "Notizen konnten nicht geladen werden.");
@@ -207,8 +265,10 @@ class ObsidianSharePanel extends HTMLElement {
     }
     this._notes = res.data.notes || [];
     this._canEdit = !!res.data.can_edit;
+    this._vaults = res.data.vaults || [];
+    this._renderVaults();
     this._renderTree();
-    const wanted = new URLSearchParams(window.location.search).get("note") || (this._note && this._note.path) || store.get("last");
+    const wanted = new URLSearchParams(window.location.search).get("note") || (this._note && this._note.path) || store.get(this._key("last"));
     if (wanted && this._notes.some((n) => n.path === wanted)) this._open(wanted, "", { keepList: !this._note && this._narrow });
   }
 
@@ -225,9 +285,10 @@ class ObsidianSharePanel extends HTMLElement {
     const active = this._note && this._note.path;
     const noteHtml = (n, showDir) => {
       const parts = n.path.split("/");
-      const name = parts.pop().replace(/\.md$/i, "");
+      parts.pop();
+      const name = baseName(n.path);
       return `<div class="note${n.path === active ? " active" : ""}" data-path="${esc(n.path)}" title="${esc(n.path)}">
-        <span class="name">${esc(name)}</span>${n.shared ? '<span class="badge">geteilt</span>' : ""}
+        <span class="name">${esc(name)}</span>${n.canvas ? '<span class="kind">Canvas</span>' : ""}${n.shared ? '<span class="badge">geteilt</span>' : ""}
         ${showDir && parts.length ? `<span class="dir">${esc(parts.join("/"))}</span>` : ""}</div>`;
     };
     if (this._filter) {
@@ -270,13 +331,13 @@ class ObsidianSharePanel extends HTMLElement {
     const d = e.target;
     if (!(d instanceof HTMLDetailsElement) || !d.dataset.dir) return;
     if (d.open) this._openDirs.add(d.dataset.dir); else this._openDirs.delete(d.dataset.dir);
-    store.set("open_dirs", JSON.stringify([...this._openDirs]));
+    store.set(this._key("open_dirs"), JSON.stringify([...this._openDirs]));
   }
 
   // -- Notiz --------------------------------------------------------------
 
   async _open(path, anchor = "", { keepList = false } = {}) {
-    const res = await this._api("GET", `note?path=${encodeURIComponent(path)}`);
+    const res = await this._api("GET", `note?${this._q(path)}`);
     this._editing = false;
     this._dirty = false;
     this._shareOpen = false;
@@ -289,10 +350,8 @@ class ObsidianSharePanel extends HTMLElement {
       return;
     }
     this._note = res.data;
-    store.set("last", path);
-    const url = new URL(window.location.href);
-    url.searchParams.set("note", path);
-    window.history.replaceState(window.history.state, "", url);
+    store.set(this._key("last"), path);
+    this._setUrl(path);
     if (!keepList) {
       this.setAttribute("mode", "note");
       this.shadowRoot.getElementById("back").hidden = !this._narrow;
@@ -310,7 +369,7 @@ class ObsidianSharePanel extends HTMLElement {
   }
 
   _title() {
-    return this._note ? this._note.path.split("/").pop().replace(/\.md$/i, "") : "Obsidian";
+    return this._note ? baseName(this._note.path) : "Obsidian";
   }
 
   _renderMain() {
@@ -348,16 +407,17 @@ class ObsidianSharePanel extends HTMLElement {
       : "";
     const actions = canEdit
       ? `<div class="row" style="margin:6px 0 16px">
-          <button class="btn" data-act="edit">Bearbeiten</button>
+          ${n.canvas ? "" : '<button class="btn" data-act="edit">Bearbeiten</button>'}
           <button class="btn${n.shared ? "" : " primary"}" data-act="share">${n.shared ? "Freigabe …" : "Teilen …"}</button>
           ${n.shared ? '<span class="badge">öffentlich geteilt</span>' : ""}
         </div>`
       : n.shared ? '<div class="row" style="margin:6px 0 16px"><span class="badge">öffentlich geteilt</span></div>' : "";
-    main.innerHTML = `<div class="content">${msg}
+    main.innerHTML = `<div class="content${n.canvas ? " wide" : ""}">${msg}
       <div class="path">${esc(n.path)}</div>
       <h1 class="title">${esc(this._title())}</h1>
       ${actions}${this._shareOpen ? this._shareCard() : ""}${toc}
       <article class="note-html">${n.html}</article></div>`;
+    for (const el of main.querySelectorAll(".cv")) globalThis.obsidianShareCanvas(el);
   }
 
   _shareCard() {
@@ -369,23 +429,35 @@ class ObsidianSharePanel extends HTMLElement {
            <button class="btn primary" data-act="copy">Kopieren</button></div>
          <div class="muted" style="margin-top:6px">${this._link.expires
            ? `Gültig bis ${esc(new Date(this._link.expires * 1000).toLocaleString("de-DE"))}`
-           : "Ohne Ablaufdatum"}. Wer den Link hat, kann die Notiz ohne Login lesen.</div>`
+           : "Ohne Ablaufdatum"}. Wer den Link hat, kann den Inhalt ohne Login lesen.</div>`
+      : "";
+    const kind = n.canvas ? "Canvas" : "Notiz";
+    const embed = n.canvas
+      ? `<label class="check"><input type="checkbox" id="embed"${n.embed ? " checked" : ""}>
+           <span>Inhalte der im Canvas eingebetteten Notizen mit veröffentlichen.
+           <span class="muted">Ohne Haken erscheinen dort nur die Titel. Bilder im Canvas sind immer sichtbar.</span></span></label>`
       : "";
     return `<div class="card">
-      <h3>${n.shared ? "Notiz ist öffentlich freigegeben" : "Notiz öffentlich teilen"}</h3>
+      <h3>${n.shared ? `${kind} ist öffentlich freigegeben` : `${kind} öffentlich teilen`}</h3>
       <div class="muted">${n.shared
-        ? "Jeder neue Link ist zusätzlich gültig. Freigabe beenden macht alle Links dieser Notiz sofort ungültig."
+        ? "Bereits verschickte Links bleiben gültig. Freigabe beenden macht alle Links darauf sofort ungültig."
+        : n.canvas ? "Erzeugt einen Nur-Lese-Link. Die Canvas-Datei wird nicht verändert."
         : "Setzt <code>ha_share: true</code> im Frontmatter und erzeugt einen Nur-Lese-Link."}</div>
       <div class="row">
         <select id="days">${opt("", "Unbegrenzt")}${opt("7", "7 Tage")}${opt("30", "30 Tage")}${opt("90", "90 Tage")}</select>
         <button class="btn primary" data-act="mklink">${n.shared ? "Neuen Link erzeugen" : "Freigeben und Link erzeugen"}</button>
         ${n.shared ? '<button class="btn danger" data-act="unshare">Freigabe beenden</button>' : ""}
         <button class="btn" data-act="closeshare">Schließen</button>
-      </div>${link}</div>`;
+      </div>${embed}${link}</div>`;
   }
 
   _onMainChange(e) {
     if (e.target.id === "days") store.set("days", e.target.value);
+    // Bei bestehender Freigabe wirkt der Haken sofort, auch für verschickte Links
+    if (e.target.id === "embed" && this._note) {
+      this._note.embed = e.target.checked;
+      if (this._note.shared) this._share(true);
+    }
   }
 
   _onMainClick(e) {
@@ -411,7 +483,7 @@ class ObsidianSharePanel extends HTMLElement {
     else if (act === "closeshare") { this._shareOpen = false; this._link = null; this._renderMain(); }
     else if (act === "mklink") this._share(true);
     else if (act === "unshare") {
-      if (window.confirm("Freigabe beenden? Alle bisher verschickten Links auf diese Notiz funktionieren dann nicht mehr.")) this._share(false);
+      if (window.confirm("Freigabe beenden? Alle bisher verschickten Links darauf funktionieren dann nicht mehr.")) this._share(false);
     }
     else if (act === "copy") this._copy(this._link && this._link.url);
     else if (act === "copydraft") this._copy(this._draft);
@@ -438,7 +510,7 @@ class ObsidianSharePanel extends HTMLElement {
     if (!ta || !this._note) return;
     const text = ta.value;
     this._draft = text;
-    const res = await this._api("PUT", "note", { path: this._note.path, text, etag: this._note.etag });
+    const res = await this._api("PUT", "note", { vault: this._vault, path: this._note.path, text, etag: this._note.etag });
     if (res.status === 409) {
       this._msg = {
         err: true,
@@ -466,7 +538,8 @@ class ObsidianSharePanel extends HTMLElement {
   async _share(enabled) {
     const n = this._note;
     const daysValue = this.shadowRoot.getElementById("days")?.value || "";
-    const body = { path: n.path, enabled, etag: n.etag };
+    const body = { vault: this._vault, path: n.path, enabled, etag: n.etag };
+    if (n.canvas) body.embed = !!this.shadowRoot.getElementById("embed")?.checked;
     if (enabled && daysValue) body.days = parseInt(daysValue, 10);
     const res = await this._api("POST", "share", body);
     if (res.status === 409) {
@@ -482,7 +555,7 @@ class ObsidianSharePanel extends HTMLElement {
     n.etag = res.data.etag;
     n.shared = res.data.shared;
     // Frontmatter hat sich ggf. geändert: Rohtext/ETag neu holen, damit späteres Bearbeiten passt
-    const fresh = await this._api("GET", `note?path=${encodeURIComponent(n.path)}`);
+    const fresh = await this._api("GET", `note?${this._q(n.path)}`);
     if (fresh.ok) Object.assign(n, fresh.data);
     this._link = enabled ? { url: res.data.url, expires: res.data.expires } : null;
     this._shareOpen = enabled;
@@ -492,7 +565,7 @@ class ObsidianSharePanel extends HTMLElement {
   }
 
   async _reloadTreeQuietly() {
-    const res = await this._api("GET", "tree");
+    const res = await this._tree();
     if (res.ok) { this._notes = res.data.notes || []; this._renderTree(); }
   }
 }

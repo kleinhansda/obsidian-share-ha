@@ -11,10 +11,10 @@ import voluptuous as vol
 from homeassistant.components.http import KEY_HASS_USER, HomeAssistantView
 from homeassistant.core import HomeAssistant
 
-from .const import API_BASE, DOMAIN, MAX_SHARE_DAYS
+from .const import API_BASE, DOMAIN, MAX_SHARE_DAYS, SHORT_BASE
 from .render import NOT_FOUND_PAGE
-from .runtime import ShareRuntime
-from .vault import Conflict, NotFound, TooLarge, VaultError, is_shared, set_share_flag, split_frontmatter
+from .runtime import CANVAS_SCRIPT_HASH, ShareRuntime
+from .vault import Conflict, NotFound, TooLarge, VaultError, is_canvas, is_shared, set_share_flag, split_frontmatter
 
 PUBLIC_HEADERS = {
     "Content-Security-Policy": (
@@ -25,6 +25,12 @@ PUBLIC_HEADERS = {
     "X-Robots-Tag": "noindex, nofollow",
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
+}
+CANVAS_HEADERS = {
+    **PUBLIC_HEADERS,
+    "Content-Security-Policy": (
+        PUBLIC_HEADERS["Content-Security-Policy"] + f"; script-src 'sha256-{CANVAS_SCRIPT_HASH}'"
+    ),
 }
 # SVG kann Skripte enthalten: beim direkten Aufruf durch CSP-Sandbox entschärfen
 IMAGE_HEADERS = {
@@ -65,7 +71,22 @@ class PublicNoteView(_Base):
         page = await runtime.async_public_page(token) if runtime else None
         if page is None:
             return _not_found()
-        return web.Response(text=page, content_type="text/html", headers=PUBLIC_HEADERS)
+        html, canvas = page
+        return web.Response(
+            text=html, content_type="text/html",
+            headers=CANVAS_HEADERS if canvas else PUBLIC_HEADERS,
+        )
+
+
+class ShortNoteView(PublicNoteView):
+    """Kurzer Link auf dieselbe Seite.
+
+    Liegt unter /api, weil der Service Worker des HA-Frontends andere Pfade
+    zwischenspeichert und beendete Freigaben dann noch zeigen könnte.
+    """
+
+    url = f"{SHORT_BASE}/{{token}}"
+    name = "api:obsidian_share:short"
 
 
 class PublicImageView(_Base):
@@ -123,15 +144,28 @@ class TreeView(_PanelView):
 
     async def get(self, request: web.Request) -> web.Response:
         runtime, user = self._ctx(request)
-        notes = await self.hass.async_add_executor_job(runtime.vault.list_notes)
-        return self.json({"notes": notes, "can_edit": runtime.can_edit(user)})
+        try:
+            vid = runtime.vault_id(request.query.get("vault"))
+        except VaultError as err:
+            return self._error(err)
+        notes = await self.hass.async_add_executor_job(runtime.list_notes, vid)
+        return self.json(
+            {
+                "notes": notes,
+                "can_edit": runtime.can_edit(user),
+                "vault": vid,
+                "vaults": runtime.list_vaults(),
+            }
+        )
 
 
-SAVE_SCHEMA = vol.Schema({vol.Required("path"): str, vol.Required("text"): str, vol.Required("etag"): str})
+SAVE_SCHEMA = vol.Schema({vol.Required("path"): str, vol.Required("text"): str, vol.Required("etag"): str, vol.Optional("vault", default=""): str})
 SHARE_SCHEMA = vol.Schema(
     {
         vol.Required("path"): str,
         vol.Required("enabled"): bool,
+        vol.Optional("vault", default=""): str,
+        vol.Optional("embed", default=False): bool,
         vol.Optional("etag"): vol.Any(None, str),
         vol.Optional("days"): vol.Any(None, vol.All(int, vol.Range(min=1, max=MAX_SHARE_DAYS))),
     }
@@ -147,7 +181,8 @@ class NoteView(_PanelView):
     async def get(self, request: web.Request) -> web.Response:
         runtime, user = self._ctx(request)
         try:
-            data = await runtime.async_panel_note(request.query.get("path", ""))
+            vid = runtime.vault_id(request.query.get("vault"))
+            data = await runtime.async_panel_note(vid, request.query.get("path", ""))
         except VaultError as err:
             return self._error(err)
         data["can_edit"] = runtime.can_edit(user)
@@ -157,8 +192,9 @@ class NoteView(_PanelView):
         runtime, _ = self._ctx(request, edit=True)
         body = await self._body(request, SAVE_SCHEMA)
         try:
+            vault = runtime.vaults[runtime.vault_id(body["vault"])]
             etag = await self.hass.async_add_executor_job(
-                runtime.vault.write_note, body["path"], body["text"], body["etag"]
+                vault.write_note, body["path"], body["text"], body["etag"]
             )
         except VaultError as err:
             return self._error(err)
@@ -176,22 +212,36 @@ class ShareView(_PanelView):
         body = await self._body(request, SHARE_SCHEMA)
         path, enabled = body["path"], body["enabled"]
 
+        try:
+            vid = runtime.vault_id(body["vault"])
+        except VaultError as err:
+            return self._error(err)
+        vault = runtime.vaults[vid]
+
         def apply() -> str:
-            text, etag = runtime.vault.read_note(path)
+            if is_canvas(path):
+                return vault.read_canvas(path)[1]
+            text, etag = vault.read_note(path)
             if body.get("etag") and body["etag"] != etag:
                 raise Conflict(etag)
             meta, _ = split_frontmatter(text)
             if is_shared(meta) == enabled:
                 return etag
-            return runtime.vault.write_note(path, set_share_flag(text, enabled), etag)
+            return vault.write_note(path, set_share_flag(text, enabled), etag)
 
         try:
             etag = await self.hass.async_add_executor_job(apply)
         except VaultError as err:
             return self._error(err)
+        if is_canvas(path):
+            await runtime.async_set_canvas_share(vid, path, enabled, body["embed"])
         result: dict[str, Any] = {"etag": etag, "shared": enabled}
         if enabled:
-            result["url"], result["expires"] = runtime.make_link(path, body.get("days"))
+            result["url"], result["expires"] = await runtime.async_make_link(
+                vid, path, body.get("days")
+            )
+        else:
+            await runtime.async_drop_links(vid, path)
         return self.json(result)
 
 
@@ -204,8 +254,9 @@ class FileView(_PanelView):
     async def get(self, request: web.Request) -> web.Response:
         runtime, _ = self._ctx(request)
         try:
+            vault = runtime.vaults[runtime.vault_id(request.query.get("vault"))]
             data, ctype = await self.hass.async_add_executor_job(
-                runtime.vault.read_image, request.query.get("path", "")
+                vault.read_image, request.query.get("path", "")
             )
         except (NotFound, VaultError):
             raise web.HTTPNotFound from None
@@ -213,4 +264,4 @@ class FileView(_PanelView):
         return web.Response(body=data, content_type=ctype, headers=headers)
 
 
-ALL_VIEWS = (PublicNoteView, PublicImageView, TreeView, NoteView, ShareView, FileView)
+ALL_VIEWS = (PublicNoteView, ShortNoteView, PublicImageView, TreeView, NoteView, ShareView, FileView)

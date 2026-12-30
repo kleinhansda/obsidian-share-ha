@@ -19,27 +19,37 @@
   "options": {
     "step": {
       "init": {
-        "title": "Permissions and link address",
+        "title": "Vaults, permissions and link address",
         "description": "Administrators can always do everything. All other users have no access unless listed.",
         "data": {
+          "extra_vaults": "Additional vaults",
           "editors": "Can edit and share",
           "readers": "Read only",
           "external_url": "External address for links"
         },
         "data_description": {
+          "extra_vaults": "One full folder path per line. The permissions below apply to all vaults. Folder names must be unique.",
           "external_url": "Leave empty to use the external URL configured in Home Assistant."
         }
       }
+    },
+    "error": {
+      "not_found": "Folder not found.",
+      "duplicate_name": "Two vaults have the same folder name."
     }
   },
   "services": {
     "get_link": {
       "name": "Create share link",
-      "description": "Creates a public read-only link for a note with ha_share: true.",
+      "description": "Creates a public read-only link for a shared note or canvas.",
       "fields": {
         "path": {
           "name": "Note path",
-          "description": "Path relative to the vault, including .md."
+          "description": "Path relative to the vault, including .md or .canvas."
+        },
+        "vault": {
+          "name": "Vault",
+          "description": "Folder name of an additional vault. Empty = main vault."
         },
         "days": {
           "name": "Validity",
@@ -60,7 +70,7 @@
       "message": "Note not found: {path}"
     },
     "note_not_shared": {
-      "message": "Note is not shared (ha_share: true missing): {path}"
+      "message": "Not shared: {path}"
     }
   }
 }

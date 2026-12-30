@@ -5,6 +5,11 @@ get_link:
       example: "Projekte/Beispiel.md"
       selector:
         text:
+    vault:
+      required: false
+      example: "family-tree"
+      selector:
+        text:
     days:
       required: false
       selector:

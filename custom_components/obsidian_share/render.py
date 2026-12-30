@@ -372,6 +372,11 @@ def _build() -> MarkdownIt:
 _MD = _build()
 
 
+def render_body(body: str, ctx: RenderContext) -> str:
+    """Markdown ohne Frontmatter in einen bestehenden Kontext rendern."""
+    return _MD.render(strip_comments(body), {"ctx": ctx})
+
+
 def render_note(
     text: str,
     *,
@@ -383,7 +388,7 @@ def render_note(
     """Notiztext (inkl. Frontmatter) rendern."""
     _, body = split_frontmatter(text)
     ctx = RenderContext(note_rel=note_rel, index=index, mode=mode, image_url=image_url)
-    out = _MD.render(strip_comments(body), {"ctx": ctx})
+    out = render_body(body, ctx)
     return Rendered(html=out, toc=ctx.toc, embeds=ctx.embeds)
 
 
@@ -459,6 +464,32 @@ def public_page(title: str, rendered: Rendered, expires_text: str | None) -> str
         f"<title>{esc(title)}</title><style>{PUBLIC_CSS}</style></head><body><main>"
         f'<h1 class="title">{esc(title)}</h1>{toc_html(rendered.toc)}'
         f"<article>{rendered.html}</article><footer>{footer}</footer></main></body></html>"
+    )
+
+
+CANVAS_PAGE_CSS = """
+body.canvas{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.canvas header{padding:10px 16px;border-bottom:1px solid var(--line)}
+.canvas header h1{font-size:1.15em;margin:0}
+.canvas .cv{flex:1;min-height:0}
+.canvas footer{margin:0;padding:6px 16px}
+"""
+
+
+def canvas_page(
+    title: str, rendered: Rendered, expires_text: str | None, css: str, script: str
+) -> str:
+    """Öffentliche Seite für ein Canvas: ganze Fensterfläche, eigenes Skript für Zoom."""
+    footer = "Geteilt aus Obsidian"
+    if expires_text:
+        footer += f" · Link gültig bis {esc(expires_text)}"
+    return (
+        "<!doctype html><html lang=de><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width,initial-scale=1">'
+        '<meta name=robots content="noindex,nofollow">'
+        f"<title>{esc(title)}</title><style>{PUBLIC_CSS}{css}{CANVAS_PAGE_CSS}</style></head>"
+        f'<body class="canvas"><header><h1>{esc(title)}</h1></header>{rendered.html}'
+        f"<footer>{footer}</footer><script>{script}</script></body></html>"
     )
 
 

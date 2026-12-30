@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import voluptuous as vol
@@ -18,10 +19,13 @@ from homeassistant.helpers.typing import ConfigType
 
 from . import share_token
 from .const import (
+    CANVAS_STORE,
+    CONF_EXTRA_VAULTS,
     CONF_VAULT_PATH,
     DATA_HTTP_REGISTERED,
     DOMAIN,
     KEY_STORE,
+    LINK_STORE,
     MAX_SHARE_DAYS,
     PANEL_COMPONENT,
     PANEL_ICON,
@@ -33,8 +37,10 @@ from .const import (
     VERSION,
 )
 from .runtime import ShareRuntime
-from .vault import Vault, VaultError, is_shared, split_frontmatter
+from .vault import Vault, VaultError
 from .views import ALL_VIEWS
+
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -43,6 +49,7 @@ type ObsidianShareConfigEntry = ConfigEntry[ShareRuntime]
 GET_LINK_SCHEMA = vol.Schema(
     {
         vol.Required("path"): cv.string,
+        vol.Optional("vault"): cv.string,
         vol.Optional("days"): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SHARE_DAYS)),
     }
 )
@@ -66,12 +73,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 raise Unauthorized
         path: str = call.data["path"]
 
-        def check() -> bool:
-            text, _ = runtime.vault.read_note(path)
-            return is_shared(split_frontmatter(text)[0])
-
         try:
-            shared = await hass.async_add_executor_job(check)
+            vid = runtime.vault_id(call.data.get("vault"))
+            shared = await hass.async_add_executor_job(runtime.check_shared, vid, path)
         except VaultError as err:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="note_not_found",
@@ -82,7 +86,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 translation_domain=DOMAIN, translation_key="note_not_shared",
                 translation_placeholders={"path": path},
             )
-        url, expires = runtime.make_link(path, call.data.get("days"))
+        url, expires = await runtime.async_make_link(vid, path, call.data.get("days"))
         return {"url": url, "path": path, "expires": expires}
 
     async def rotate_key(call: ServiceCall) -> None:
@@ -102,6 +106,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ObsidianShareConfigEntry
     if not await hass.async_add_executor_job(vault.exists):
         raise ConfigEntryNotReady(f"Vault nicht gefunden: {entry.data[CONF_VAULT_PATH]}")
 
+    vaults = {"": vault}
+    for path in entry.options.get(CONF_EXTRA_VAULTS, []):
+        extra = Vault(path)
+        # Fehlt ein weiterer Vault, sollen die übrigen trotzdem funktionieren
+        if await hass.async_add_executor_job(extra.exists):
+            vaults[extra.name] = extra
+        else:
+            _LOGGER.warning("Weiterer Vault nicht gefunden: %s", path)
+
     # Schlüssel liegt in .storage, nicht im Integrationsordner: Updates per HACS
     # lassen bestehende Links gültig.
     store: Store = Store(hass, 1, KEY_STORE, private=True)
@@ -112,7 +125,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ObsidianShareConfigEntry
         key = share_token.new_key()
         await store.async_save({"key": key.hex()})
 
-    runtime = ShareRuntime(hass, entry, vault, key, store)
+    link_store: Store = Store(hass, 1, LINK_STORE, private=True)
+    links = await link_store.async_load() or {}
+    canvas_store: Store = Store(hass, 1, CANVAS_STORE, private=True)
+    canvas_shares = await canvas_store.async_load() or {}
+
+    runtime = ShareRuntime(hass, entry, vaults, key, store, link_store, links, canvas_store, canvas_shares)
     entry.runtime_data = runtime
     hass.data[DOMAIN] = runtime
 
@@ -153,3 +171,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ObsidianShareConfigEntr
 async def async_remove_entry(hass: HomeAssistant, entry: ObsidianShareConfigEntry) -> None:
     """Beim Löschen auch den Schlüssel entfernen (alle Links sind dann ungültig)."""
     await Store(hass, 1, KEY_STORE).async_remove()
+    await Store(hass, 1, LINK_STORE).async_remove()
+    await Store(hass, 1, CANVAS_STORE).async_remove()

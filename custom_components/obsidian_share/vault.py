@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 NOTE_SUFFIX = ".md"
+CANVAS_SUFFIX = ".canvas"
 IMAGE_TYPES: dict[str, str] = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
@@ -76,6 +77,7 @@ class Vault:
 
     def __init__(self, root: str) -> None:
         self.root = Path(os.path.realpath(root))
+        self.name = os.path.basename(os.path.normpath(root))
 
     # -- Pfade -------------------------------------------------------------
 
@@ -127,12 +129,18 @@ class Vault:
         return index
 
     def list_notes(self) -> list[dict[str, Any]]:
-        """Alle Notizen mit Freigabestatus, sortiert."""
+        """Alle Notizen und Canvas-Dateien, sortiert.
+
+        Canvas-Dateien haben kein Frontmatter; ihr Freigabestatus kommt aus der
+        Laufzeit (shared ist hier immer False).
+        """
         notes = []
         for full in self._walk():
-            if full.suffix.lower() != NOTE_SUFFIX:
-                continue
-            notes.append({"path": self.rel(full), "shared": self._head_shared(full)})
+            suffix = full.suffix.lower()
+            if suffix == NOTE_SUFFIX:
+                notes.append({"path": self.rel(full), "shared": self._head_shared(full)})
+            elif suffix == CANVAS_SUFFIX:
+                notes.append({"path": self.rel(full), "shared": False, "canvas": True})
         notes.sort(key=lambda n: n["path"].casefold())
         return notes
 
@@ -151,6 +159,12 @@ class Vault:
     def read_note(self, rel: str) -> tuple[str, str]:
         """Notiz lesen → (Text, ETag)."""
         full = self.resolve(rel, {NOTE_SUFFIX})
+        data = self._read(full, MAX_NOTE_BYTES)
+        return data.decode("utf-8", errors="replace"), etag_of(data)
+
+    def read_canvas(self, rel: str) -> tuple[str, str]:
+        """Canvas lesen → (JSON-Text, ETag)."""
+        full = self.resolve(rel, {CANVAS_SUFFIX})
         data = self._read(full, MAX_NOTE_BYTES)
         return data.decode("utf-8", errors="replace"), etag_of(data)
 
@@ -214,6 +228,11 @@ def is_shared(meta: dict[str, Any]) -> bool:
     """ha_share: true gesetzt?"""
     value = meta.get("ha_share")
     return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+def is_canvas(rel: str) -> bool:
+    """Canvas-Datei (nach Endung)?"""
+    return isinstance(rel, str) and rel.lower().endswith(CANVAS_SUFFIX)
 
 
 def set_share_flag(text: str, shared: bool) -> str:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
 
-from obsidian_share import render, share_token, vault as v
+from obsidian_share import canvas, render, share_token, vault as v
 
 
 # -- Token -----------------------------------------------------------------
@@ -16,20 +17,26 @@ def test_token_roundtrip_and_expiry():
     key = share_token.new_key()
     tok = share_token.encode(key, "Ordner/Notiz.md", 1000)
     assert "Notiz" not in tok
-    assert share_token.decode(key, tok, 999) == ("Ordner/Notiz.md", 1000)
+    assert share_token.decode(key, tok, 999) == ("Ordner/Notiz.md", 1000, "")
     assert share_token.decode(key, tok, 1001) is None
 
 
 def test_token_no_expiry_and_wrong_key():
     key = share_token.new_key()
     tok = share_token.encode(key, "a.md", None)
-    assert share_token.decode(key, tok, 10**12) == ("a.md", None)
+    assert share_token.decode(key, tok, 10**12) == ("a.md", None, "")
     assert share_token.decode(share_token.new_key(), tok, 0) is None
 
 
 @pytest.mark.parametrize("bad", ["", "x", "!!!!", "A" * 3000])
 def test_token_garbage(bad):
     assert share_token.decode(share_token.new_key(), bad, 0) is None
+
+
+def test_short_id():
+    ids = {share_token.new_id() for _ in range(1000)}
+    assert len(ids) == 1000
+    assert all(len(i) == share_token.ID_LEN and i.isalnum() for i in ids)
 
 
 def test_token_tampered():
@@ -138,3 +145,84 @@ def test_render_external_image_not_loaded():
 def test_render_frontmatter_hidden():
     out = _render("---\nha_share: true\n---\nText").html
     assert "ha_share" not in out
+
+
+# -- Mehrere Vaults --------------------------------------------------------
+
+
+def test_token_carries_vault():
+    key = share_token.new_key()
+    tok = share_token.encode(key, "a.md", None, "family-tree")
+    assert share_token.decode(key, tok, 0) == ("a.md", None, "family-tree")
+
+
+def test_vault_reads_canvas_only_as_canvas(tmp_path):
+    (tmp_path / "Baum.canvas").write_text("{}", "utf-8")
+    vault = v.Vault(str(tmp_path))
+    assert vault.read_canvas("Baum.canvas")[0] == "{}"
+    with pytest.raises(v.NotFound):
+        vault.read_note("Baum.canvas")
+    assert vault.list_notes() == [{"path": "Baum.canvas", "shared": False, "canvas": True}]
+
+
+# -- Canvas ----------------------------------------------------------------
+
+
+def _canvas(nodes, edges=(), read=None, mode=render.MODE_PUBLIC):
+    index = v.FileIndex()
+    for rel in ("P/Oma.md", "P/oma.png"):
+        index.all.add(rel)
+        index.by_name.setdefault(rel.rsplit("/", 1)[-1].lower(), []).append(rel)
+    return canvas.render_canvas(
+        json.dumps({"nodes": nodes, "edges": list(edges)}), canvas_rel="Baum.canvas",
+        index=index, mode=mode, image_url=lambda i, r: f"/img/{i}", read_note=read,
+    )
+
+
+def _node(**kw):
+    return {"id": "a", "type": "text", "x": 0, "y": 0, "width": 100, "height": 50, **kw}
+
+
+def test_canvas_escapes_everything():
+    evil = '"><script>alert(1)</script>'
+    out = _canvas(
+        [
+            _node(text=evil, color=evil, x=evil),
+            _node(id="b", type="group", label=evil),
+            _node(id="c", type="link", url="javascript:alert(1)"),
+            _node(id="d", type="file", file=evil),
+            _node(id="e", type="link", url="https://x/" + evil),
+        ],
+        [{"fromNode": "a", "toNode": "b", "label": evil, "color": evil, "fromSide": evil}],
+    ).html
+    assert "<script" not in out and 'href="javascript' not in out
+
+
+def test_canvas_negative_coordinates_and_edges():
+    out = _canvas(
+        [_node(x=-500, y=-300), _node(id="b", x=100, y=200)],
+        [{"fromNode": "a", "fromSide": "bottom", "toNode": "b", "toSide": "top"},
+         {"fromNode": "a", "toNode": "fehlt"}],
+    ).html
+    assert "left:60px;top:60px" in out and "left:660px;top:560px" in out
+    assert out.count("<path") == 1 and out.count("<polygon") == 1
+
+
+def test_canvas_notes_title_only_unless_allowed():
+    text = "---\nx: 1\n---\ngeheim ![[oma.png]]\n## Leben\nteil\n## Rest\nmehr"
+    node = _node(type="file", file="P/Oma.md")
+    closed = _canvas([node])
+    assert "Oma" in closed.html and "geheim" not in closed.html and closed.embeds == []
+    opened = _canvas([node], read=lambda rel: text)
+    assert "geheim" in opened.html and opened.embeds == ["P/oma.png"]
+    part = _canvas([{**node, "subpath": "#Leben"}], read=lambda rel: text)
+    assert "teil" in part.html and "geheim" not in part.html and "mehr" not in part.html
+    block = _canvas([{**node, "subpath": "#^abc"}], read=lambda rel: text)
+    assert "geheim" not in block.html
+
+
+@pytest.mark.parametrize("bad", ["{", "[]", '{"nodes": 1}'])
+def test_canvas_invalid(bad):
+    with pytest.raises(canvas.CanvasError):
+        canvas.render_canvas(bad, canvas_rel="x.canvas", index=v.FileIndex(),
+                             mode="public", image_url=lambda i, r: "", read_note=None)
