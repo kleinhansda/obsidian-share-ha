@@ -4,9 +4,10 @@
 // ETag-Konflikterkennung und Freigabe-Dialog. Das HTML der Notizen kommt
 // bereits bereinigt vom Server (markdown-it mit html=False).
 
-import "./canvas_view.js?v=0.3.0";
+import "./canvas_view.js?v=0.4.0";
 
 const API = "/api/obsidian_share";
+const KINDS = { canvas: "Canvas", pdf: "PDF", image: "Bild" };
 const baseName = (path) => path.split("/").pop().replace(/\.(md|canvas)$/i, "");
 
 const esc = (s) =>
@@ -55,6 +56,8 @@ const STYLE = `
 .content{max-width:820px;margin:0 auto;padding:20px 20px 80px}
 .content.wide{max-width:none}
 .content.wide .cv{height:calc(100vh - 220px);min-height:320px;border:1px solid var(--divider-color);border-radius:10px}
+.note-html iframe.pdf{width:100%;height:calc(100vh - 260px);min-height:360px;border:1px solid var(--divider-color);border-radius:10px;background:#fff}
+.side label{margin:0 12px 8px;font-size:13px;color:var(--secondary-text-color)}
 .check{display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:14px}
 .kind{font-size:11px;color:var(--secondary-text-color);flex:none}
 .empty{color:var(--secondary-text-color);text-align:center;margin-top:20vh}
@@ -176,6 +179,7 @@ class ObsidianSharePanel extends HTMLElement {
         <div class="side">
           <select id="vault" hidden aria-label="Vault"></select>
           <input id="search" type="search" placeholder="Notizen suchen …" autocomplete="off">
+          <label><input type="checkbox" id="images"> Bilder anzeigen</label>
           <div class="tree" id="tree"></div>
         </div>
         <div class="main" id="main"><div class="content"><p class="empty">Notiz auswählen</p></div></div>
@@ -186,6 +190,12 @@ class ObsidianSharePanel extends HTMLElement {
     this._menu.narrow = this._narrow;
     $("menu").appendChild(this._menu);
     $("search").addEventListener("input", (e) => { this._filter = e.target.value.trim().toLowerCase(); this._renderTree(); });
+    $("images").checked = this._images = store.get("images") === "1";
+    $("images").addEventListener("change", (e) => {
+      this._images = e.target.checked;
+      store.set("images", this._images ? "1" : "");
+      this._renderTree();
+    });
     $("vault").addEventListener("change", (e) => {
       if (!this._guard()) { e.target.value = this._vault; return; }
       this._switchVault(e.target.value);
@@ -288,17 +298,19 @@ class ObsidianSharePanel extends HTMLElement {
       parts.pop();
       const name = baseName(n.path);
       return `<div class="note${n.path === active ? " active" : ""}" data-path="${esc(n.path)}" title="${esc(n.path)}">
-        <span class="name">${esc(name)}</span>${n.canvas ? '<span class="kind">Canvas</span>' : ""}${n.shared ? '<span class="badge">geteilt</span>' : ""}
+        <span class="name">${esc(name)}</span>${n.kind ? `<span class="kind">${KINDS[n.kind]}</span>` : ""}${n.shared ? '<span class="badge">geteilt</span>' : ""}
         ${showDir && parts.length ? `<span class="dir">${esc(parts.join("/"))}</span>` : ""}</div>`;
     };
+    // Bilder nur auf Wunsch, freigegebene immer: sonst verdecken Anhänge die Notizen
+    const visible = this._notes.filter((n) => n.kind !== "image" || this._images || n.shared || n.path === active);
     if (this._filter) {
       const words = this._filter.split(/\s+/);
-      const hits = this._notes.filter((n) => words.every((w) => n.path.toLowerCase().includes(w)));
+      const hits = visible.filter((n) => words.every((w) => n.path.toLowerCase().includes(w)));
       el.innerHTML = hits.length ? hits.slice(0, 300).map((n) => noteHtml(n, true)).join("") : '<p class="muted" style="padding:8px">Keine Treffer</p>';
       return;
     }
     const root = { dirs: new Map(), notes: [] };
-    for (const n of this._notes) {
+    for (const n of visible) {
       const parts = n.path.split("/");
       parts.pop();
       let node = root;
@@ -407,12 +419,12 @@ class ObsidianSharePanel extends HTMLElement {
       : "";
     const actions = canEdit
       ? `<div class="row" style="margin:6px 0 16px">
-          ${n.canvas ? "" : '<button class="btn" data-act="edit">Bearbeiten</button>'}
+          ${n.kind ? "" : '<button class="btn" data-act="edit">Bearbeiten</button>'}
           <button class="btn${n.shared ? "" : " primary"}" data-act="share">${n.shared ? "Freigabe …" : "Teilen …"}</button>
           ${n.shared ? '<span class="badge">öffentlich geteilt</span>' : ""}
         </div>`
       : n.shared ? '<div class="row" style="margin:6px 0 16px"><span class="badge">öffentlich geteilt</span></div>' : "";
-    main.innerHTML = `<div class="content${n.canvas ? " wide" : ""}">${msg}
+    main.innerHTML = `<div class="content${n.kind ? " wide" : ""}">${msg}
       <div class="path">${esc(n.path)}</div>
       <h1 class="title">${esc(this._title())}</h1>
       ${actions}${this._shareOpen ? this._shareCard() : ""}${toc}
@@ -431,8 +443,8 @@ class ObsidianSharePanel extends HTMLElement {
            ? `Gültig bis ${esc(new Date(this._link.expires * 1000).toLocaleString("de-DE"))}`
            : "Ohne Ablaufdatum"}. Wer den Link hat, kann den Inhalt ohne Login lesen.</div>`
       : "";
-    const kind = n.canvas ? "Canvas" : "Notiz";
-    const embed = n.canvas
+    const kind = KINDS[n.kind] || "Notiz";
+    const embed = n.kind === "canvas"
       ? `<label class="check"><input type="checkbox" id="embed"${n.embed ? " checked" : ""}>
            <span>Inhalte der im Canvas eingebetteten Notizen mit veröffentlichen.
            <span class="muted">Ohne Haken erscheinen dort nur die Titel. Bilder im Canvas sind immer sichtbar.</span></span></label>`
@@ -441,7 +453,7 @@ class ObsidianSharePanel extends HTMLElement {
       <h3>${n.shared ? `${kind} ist öffentlich freigegeben` : `${kind} öffentlich teilen`}</h3>
       <div class="muted">${n.shared
         ? "Bereits verschickte Links bleiben gültig. Freigabe beenden macht alle Links darauf sofort ungültig."
-        : n.canvas ? "Erzeugt einen Nur-Lese-Link. Die Canvas-Datei wird nicht verändert."
+        : n.kind ? "Erzeugt einen Nur-Lese-Link. Die Datei wird nicht verändert."
         : "Setzt <code>ha_share: true</code> im Frontmatter und erzeugt einen Nur-Lese-Link."}</div>
       <div class="row">
         <select id="days">${opt("", "Unbegrenzt")}${opt("7", "7 Tage")}${opt("30", "30 Tage")}${opt("90", "90 Tage")}</select>
@@ -539,7 +551,7 @@ class ObsidianSharePanel extends HTMLElement {
     const n = this._note;
     const daysValue = this.shadowRoot.getElementById("days")?.value || "";
     const body = { vault: this._vault, path: n.path, enabled, etag: n.etag };
-    if (n.canvas) body.embed = !!this.shadowRoot.getElementById("embed")?.checked;
+    if (n.kind === "canvas") body.embed = !!this.shadowRoot.getElementById("embed")?.checked;
     if (enabled && daysValue) body.days = parseInt(daysValue, 10);
     const res = await this._api("POST", "share", body);
     if (res.status === 409) {

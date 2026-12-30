@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+import posixpath
 from typing import Any
+from urllib.parse import quote
 
 from aiohttp import web
 import voluptuous as vol
@@ -14,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from .const import API_BASE, DOMAIN, MAX_SHARE_DAYS, SHORT_BASE
 from .render import NOT_FOUND_PAGE
 from .runtime import CANVAS_SCRIPT_HASH, ShareRuntime
-from .vault import Conflict, NotFound, TooLarge, VaultError, is_canvas, is_shared, set_share_flag, split_frontmatter
+from .vault import Conflict, NotFound, TooLarge, VaultError, file_kind, is_shared, set_share_flag, split_frontmatter
 
 PUBLIC_HEADERS = {
     "Content-Security-Policy": (
@@ -39,6 +41,24 @@ IMAGE_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+
+
+# Ohne CSP-Sandbox: die eingebauten PDF-Betrachter der Browser laden darin nicht
+PDF_HEADERS = {
+    "Content-Security-Policy": "frame-ancestors 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def _pdf_response(rel: str, data: bytes) -> web.Response:
+    name = quote(posixpath.basename(rel), safe="")
+    return web.Response(
+        body=data, content_type="application/pdf",
+        headers={**PDF_HEADERS, "Content-Disposition": f"inline; filename*=UTF-8''{name}"},
+    )
 
 
 def _runtime(hass: HomeAssistant) -> ShareRuntime | None:
@@ -68,6 +88,8 @@ class PublicNoteView(_Base):
 
     async def get(self, request: web.Request, token: str) -> web.Response:
         runtime = _runtime(self.hass)
+        if runtime and (pdf := await runtime.async_public_pdf(token)):
+            return _pdf_response(*pdf)
         page = await runtime.async_public_page(token) if runtime else None
         if page is None:
             return _not_found()
@@ -219,8 +241,9 @@ class ShareView(_PanelView):
         vault = runtime.vaults[vid]
 
         def apply() -> str:
-            if is_canvas(path):
-                return vault.read_canvas(path)[1]
+            if file_kind(path):
+                vault.check_file(path)
+                return ""
             text, etag = vault.read_note(path)
             if body.get("etag") and body["etag"] != etag:
                 raise Conflict(etag)
@@ -233,8 +256,8 @@ class ShareView(_PanelView):
             etag = await self.hass.async_add_executor_job(apply)
         except VaultError as err:
             return self._error(err)
-        if is_canvas(path):
-            await runtime.async_set_canvas_share(vid, path, enabled, body["embed"])
+        if file_kind(path):
+            await runtime.async_set_file_share(vid, path, enabled, body["embed"])
         result: dict[str, Any] = {"etag": etag, "shared": enabled}
         if enabled:
             result["url"], result["expires"] = await runtime.async_make_link(
@@ -246,7 +269,7 @@ class ShareView(_PanelView):
 
 
 class FileView(_PanelView):
-    """Bild für das Panel (per signierter URL)."""
+    """Bild oder PDF für das Panel (per signierter URL)."""
 
     url = f"{API_BASE}/file"
     name = "api:obsidian_share:file"
@@ -255,9 +278,11 @@ class FileView(_PanelView):
         runtime, _ = self._ctx(request)
         try:
             vault = runtime.vaults[runtime.vault_id(request.query.get("vault"))]
-            data, ctype = await self.hass.async_add_executor_job(
-                vault.read_image, request.query.get("path", "")
-            )
+            path = request.query.get("path", "")
+            if file_kind(path) == "pdf":
+                data = await self.hass.async_add_executor_job(vault.read_pdf, path)
+                return _pdf_response(path, data)
+            data, ctype = await self.hass.async_add_executor_job(vault.read_image, path)
         except (NotFound, VaultError):
             raise web.HTTPNotFound from None
         headers = {**IMAGE_HEADERS, "Cache-Control": "private, max-age=600"}

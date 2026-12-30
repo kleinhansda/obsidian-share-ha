@@ -23,6 +23,8 @@ IMAGE_TYPES: dict[str, str] = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
+PDF_SUFFIX = ".pdf"
+MAX_PDF_BYTES = 50 * 1024 * 1024
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 TMP_PREFIX = ".os-"
@@ -129,9 +131,9 @@ class Vault:
         return index
 
     def list_notes(self) -> list[dict[str, Any]]:
-        """Alle Notizen und Canvas-Dateien, sortiert.
+        """Alle Notizen, Canvas-, PDF- und Bilddateien, sortiert.
 
-        Canvas-Dateien haben kein Frontmatter; ihr Freigabestatus kommt aus der
+        Nur Notizen haben Frontmatter; der Freigabestatus der übrigen kommt aus der
         Laufzeit (shared ist hier immer False).
         """
         notes = []
@@ -139,8 +141,8 @@ class Vault:
             suffix = full.suffix.lower()
             if suffix == NOTE_SUFFIX:
                 notes.append({"path": self.rel(full), "shared": self._head_shared(full)})
-            elif suffix == CANVAS_SUFFIX:
-                notes.append({"path": self.rel(full), "shared": False, "canvas": True})
+            elif kind := file_kind(full.name):
+                notes.append({"path": self.rel(full), "shared": False, "kind": kind})
         notes.sort(key=lambda n: n["path"].casefold())
         return notes
 
@@ -167,6 +169,16 @@ class Vault:
         full = self.resolve(rel, {CANVAS_SUFFIX})
         data = self._read(full, MAX_NOTE_BYTES)
         return data.decode("utf-8", errors="replace"), etag_of(data)
+
+    def read_pdf(self, rel: str) -> bytes:
+        """PDF lesen."""
+        return self._read(self.resolve(rel, {PDF_SUFFIX}), MAX_PDF_BYTES)
+
+    def check_file(self, rel: str) -> None:
+        """Wirft VaultError, wenn Canvas/PDF/Bild fehlt oder nicht erlaubt ist."""
+        full = self.resolve(rel, {CANVAS_SUFFIX, PDF_SUFFIX, *IMAGE_TYPES})
+        if not full.is_file():
+            raise NotFound
 
     def read_image(self, rel: str) -> tuple[bytes, str]:
         """Bild lesen → (Bytes, Content-Type)."""
@@ -230,9 +242,14 @@ def is_shared(meta: dict[str, Any]) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
-def is_canvas(rel: str) -> bool:
-    """Canvas-Datei (nach Endung)?"""
-    return isinstance(rel, str) and rel.lower().endswith(CANVAS_SUFFIX)
+def file_kind(rel: str) -> str | None:
+    """Art einer Datei ohne Frontmatter: canvas, pdf, image; sonst None."""
+    suffix = os.path.splitext(rel)[1].lower() if isinstance(rel, str) else ""
+    if suffix == CANVAS_SUFFIX:
+        return "canvas"
+    if suffix == PDF_SUFFIX:
+        return "pdf"
+    return "image" if suffix in IMAGE_TYPES else None
 
 
 def set_share_flag(text: str, shared: bool) -> str:

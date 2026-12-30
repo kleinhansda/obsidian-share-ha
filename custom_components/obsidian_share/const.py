@@ -3,7 +3,7 @@
 from typing import Final
 
 DOMAIN: Final = "obsidian_share"
-VERSION: Final = "0.3.0"
+VERSION: Final = "0.4.0"
 
 CONF_VAULT_PATH: Final = "vault_path"
 CONF_EXTRA_VAULTS: Final = "extra_vaults"

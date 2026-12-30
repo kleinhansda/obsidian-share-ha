@@ -162,7 +162,7 @@ def test_vault_reads_canvas_only_as_canvas(tmp_path):
     assert vault.read_canvas("Baum.canvas")[0] == "{}"
     with pytest.raises(v.NotFound):
         vault.read_note("Baum.canvas")
-    assert vault.list_notes() == [{"path": "Baum.canvas", "shared": False, "canvas": True}]
+    assert vault.list_notes() == [{"path": "Baum.canvas", "shared": False, "kind": "canvas"}]
 
 
 # -- Canvas ----------------------------------------------------------------
@@ -226,3 +226,25 @@ def test_canvas_invalid(bad):
     with pytest.raises(canvas.CanvasError):
         canvas.render_canvas(bad, canvas_rel="x.canvas", index=v.FileIndex(),
                              mode="public", image_url=lambda i, r: "", read_note=None)
+
+
+# -- PDF und Bilder --------------------------------------------------------
+
+
+def test_vault_files(tmp_path):
+    (tmp_path / "a.PDF").write_bytes(b"%PDF-1.4")
+    (tmp_path / "b.svg").write_text("<svg/>", "utf-8")
+    (tmp_path / "c.txt").write_text("x", "utf-8")
+    vault = v.Vault(str(tmp_path))
+    assert [(n["path"], n["kind"]) for n in vault.list_notes()] == [("a.PDF", "pdf"), ("b.svg", "image")]
+    assert vault.read_pdf("a.PDF") == b"%PDF-1.4"
+    for bad in ("c.txt", "fehlt.pdf", "../a.pdf"):
+        with pytest.raises(v.NotFound):
+            vault.check_file(bad)
+
+
+def test_embedded_pdf_stays_private():
+    files = ("Ordner/Notiz.md", "x.pdf")
+    public = _render("![[x.pdf]] [[x.pdf]]", files=files)
+    assert public.embeds == [] and "href" not in public.html
+    assert _render("![[x.pdf]]", mode=render.MODE_PANEL, files=files).html.count('data-note="x.pdf"') == 1

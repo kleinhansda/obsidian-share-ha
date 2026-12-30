@@ -23,7 +23,7 @@ from .render import (
     render_body,
     slugify,
 )
-from .vault import CANVAS_SUFFIX, IMAGE_TYPES, NOTE_SUFFIX, FileIndex, split_frontmatter
+from .vault import CANVAS_SUFFIX, IMAGE_TYPES, NOTE_SUFFIX, PDF_SUFFIX, FileIndex, split_frontmatter
 
 MAX_NODES = 2000
 MAX_EDGES = 5000
@@ -98,7 +98,9 @@ def _file_node(
             return "cv-image", _img_html(ctx, rel, stem)
         return "cv-file", f'<span class="missing">{esc(stem + ext)}</span>'
     if ext != NOTE_SUFFIX:
-        return "cv-file", f'<span class="cv-name">{esc(stem + ext)}</span>'
+        # Öffentlich nur der Name, im Panel ein Link zur Datei
+        target = known if ext in (CANVAS_SUFFIX, PDF_SUFFIX) else None
+        return "cv-file", f'<div class="cv-name">{_note_ref(ctx, target, "", stem + ext, "internal-link")}</div>'
 
     anchor = "" if subpath.startswith("#^") else slugify(subpath) if subpath else ""
     title = f'<div class="cv-name">{_note_ref(ctx, known, anchor, stem, "internal-link")}</div>'
@@ -257,6 +259,16 @@ def render_canvas(
     return Rendered(html=html, toc=[], embeds=ctx.embeds)
 
 
+def render_image(rel: str, src: str) -> Rendered:
+    """Einzelnes Bild auf einer großen Fläche: passt sich ein, bleibt zoombar."""
+    html = (
+        '<div class="cv"><div class="cv-stage cv-single" data-w="4000" data-h="3000" '
+        f'style="width:4000px;height:3000px"><img src="{esc(src)}" '
+        f'alt="{esc(posixpath.basename(rel))}"></div></div>'
+    )
+    return Rendered(html=html, toc=[], embeds=[rel])
+
+
 # Farben: im Panel die HA-Variablen, auf der öffentlichen Seite die aus PUBLIC_CSS
 CANVAS_CSS = """
 .cv{--cfg:var(--primary-text-color,var(--fg));--cbg:var(--card-background-color,var(--bg));
@@ -276,6 +288,7 @@ background:var(--n);opacity:.1;pointer-events:none}
 .cv-live .cv-body.cv-scroll{touch-action:pan-y}
 .cv-image .cv-body{padding:0;overflow:hidden}
 .cv-image img{width:100%;height:100%;object-fit:contain;display:block}
+.cv-single img{width:100%;height:100%;object-fit:contain;display:block}
 .cv-file .cv-body,.cv-link .cv-body{display:flex;align-items:center;justify-content:center;text-align:center}
 .cv-name{font-weight:600}
 .cv-note .cv-name{font-size:.85em;color:var(--cmuted);margin-bottom:6px}
@@ -292,4 +305,4 @@ font-size:14px;max-width:240px;text-align:center}
 color:var(--cfg);font-size:18px;cursor:pointer}
 """
 
-__all__ = ["CANVAS_CSS", "CANVAS_SUFFIX", "MODE_PUBLIC", "CanvasError", "render_canvas"]
+__all__ = ["CANVAS_CSS", "CANVAS_SUFFIX", "MODE_PUBLIC", "CanvasError", "render_canvas", "render_image"]

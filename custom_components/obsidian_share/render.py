@@ -20,7 +20,7 @@ from markdown_it.rules_core import StateCore
 from markdown_it.rules_inline import StateInline
 from mdit_py_plugins.tasklists import tasklists_plugin
 
-from .vault import IMAGE_TYPES, NOTE_SUFFIX, FileIndex, split_frontmatter
+from .vault import CANVAS_SUFFIX, IMAGE_TYPES, NOTE_SUFFIX, PDF_SUFFIX, FileIndex, split_frontmatter
 
 MODE_PUBLIC = "public"
 MODE_PANEL = "panel"
@@ -124,6 +124,12 @@ def resolve_target(ctx: RenderContext, target: str, *, note: bool) -> str | None
     return min(matches, key=rank)
 
 
+def _resolve_link(ctx: RenderContext, page: str) -> str | None:
+    """Ziel eines Links: Notiz oder im Panel anzeigbare Datei."""
+    is_file = posixpath.splitext(page)[1].lower() in (CANVAS_SUFFIX, PDF_SUFFIX)
+    return resolve_target(ctx, page, note=not is_file)
+
+
 def _img_html(ctx: RenderContext, rel: str, alt: str, size: str = "") -> str:
     if rel not in ctx.embeds:
         ctx.embeds.append(rel)
@@ -211,8 +217,8 @@ def _classify_link(href: str, ctx: RenderContext) -> dict:
     if not path:
         return {"kind": "text"}
     ext = posixpath.splitext(path)[1].lower()
-    if ext in ("", NOTE_SUFFIX):
-        rel = resolve_target(ctx, path, note=True)
+    if ext in ("", NOTE_SUFFIX, CANVAS_SUFFIX, PDF_SUFFIX):
+        rel = _resolve_link(ctx, path)
         anchor = slugify(unquote(parts.fragment)) if parts.fragment else ""
         return {"kind": "note", "rel": rel, "anchor": anchor}
     return {"kind": "text"}
@@ -261,13 +267,14 @@ def _r_obsidian_link(self, tokens, idx, options, env) -> str:
             if rel:
                 return _img_html(ctx, rel, posixpath.basename(page), alias)
             return f'<span class="missing">{esc(page)}</span>'
-        rel = resolve_target(ctx, page, note=True) if ext in ("", NOTE_SUFFIX) else None
+        linkable = ext in ("", NOTE_SUFFIX, CANVAS_SUFFIX, PDF_SUFFIX)
+        rel = _resolve_link(ctx, page) if linkable else None
         return _note_ref(ctx, rel, slugify(heading) if heading else "", alias or page, "embed")
     if not page:
         label = alias or heading
         return f'<a href="#{slugify(heading)}" class="internal-link">{esc(label)}</a>'
     label = alias or (f"{page} › {heading}" if heading else page)
-    rel = resolve_target(ctx, page, note=True)
+    rel = _resolve_link(ctx, page)
     return _note_ref(ctx, rel, slugify(heading) if heading else "", label, "internal-link")
 
 
