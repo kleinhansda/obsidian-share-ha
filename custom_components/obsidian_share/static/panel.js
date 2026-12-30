@@ -4,7 +4,7 @@
 // ETag-Konflikterkennung und Freigabe-Dialog. Das HTML der Notizen kommt
 // bereits bereinigt vom Server (markdown-it mit html=False).
 
-import "./canvas_view.js?v=0.5.0";
+import "./canvas_view.js?v=0.6.0";
 
 // Version steckt in der eigenen Adresse (panel.js?v=…)
 const VERSION = new URL(import.meta.url).searchParams.get("v");

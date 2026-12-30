@@ -3,10 +3,11 @@
 from typing import Final
 
 DOMAIN: Final = "obsidian_share"
-VERSION: Final = "0.5.0"
+VERSION: Final = "0.6.0"
 
 CONF_VAULT_PATH: Final = "vault_path"
 CONF_EXTRA_VAULTS: Final = "extra_vaults"
+CONF_IMAGE_HOSTS: Final = "image_hosts"
 CONF_EDITORS: Final = "editors"
 CONF_READERS: Final = "readers"
 CONF_EXTERNAL_URL: Final = "external_url"

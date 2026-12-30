@@ -23,19 +23,22 @@
         "description": "Administrators can always do everything. All other users have no access unless listed.",
         "data": {
           "extra_vaults": "Additional vaults",
+          "image_hosts": "Allowed image servers",
           "editors": "Can edit and share",
           "readers": "Read only",
           "external_url": "External address for links"
         },
         "data_description": {
           "extra_vaults": "One full folder path per line. The permissions below apply to all vaults. Folder names must be unique.",
+          "image_hosts": "External images in notes are only loaded from these servers, e.g. photos.example.org. All other external images appear as links. Readers of shared links also load the images directly from there.",
           "external_url": "Leave empty to use the external URL configured in Home Assistant."
         }
       }
     },
     "error": {
       "not_found": "Folder not found.",
-      "duplicate_name": "Two vaults have the same folder name."
+      "duplicate_name": "Two vaults have the same folder name.",
+      "invalid_host": "Enter a host name or an https address."
     }
   },
   "services": {

@@ -23,11 +23,13 @@ from .const import (
     CONF_EDITORS,
     CONF_EXTERNAL_URL,
     CONF_EXTRA_VAULTS,
+    CONF_IMAGE_HOSTS,
     CONF_READERS,
     CONF_VAULT_PATH,
     DEFAULT_VAULT_PATH,
     DOMAIN,
 )
+from .render import clean_host
 
 
 class ObsidianShareConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -80,6 +82,13 @@ class ObsidianShareOptionsFlow(OptionsFlow):
             )
             if error:
                 errors[CONF_EXTRA_VAULTS] = error
+            hosts = [h for h in data.get(CONF_IMAGE_HOSTS) or [] if h.strip()]
+            cleaned = [clean_host(h) for h in hosts]
+            if None in cleaned:
+                errors[CONF_IMAGE_HOSTS] = "invalid_host"
+                data[CONF_IMAGE_HOSTS] = hosts
+            else:
+                data[CONF_IMAGE_HOSTS] = list(dict.fromkeys(cleaned))
             data[CONF_EXTERNAL_URL] = (data.get(CONF_EXTERNAL_URL) or "").strip()
             if not errors:
                 return self.async_create_entry(data=data)
@@ -100,6 +109,10 @@ class ObsidianShareOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_EXTRA_VAULTS,
                     description={"suggested_value": opts.get(CONF_EXTRA_VAULTS, [])},
+                ): TextSelector(TextSelectorConfig(multiple=True)),
+                vol.Optional(
+                    CONF_IMAGE_HOSTS,
+                    description={"suggested_value": opts.get(CONF_IMAGE_HOSTS, [])},
                 ): TextSelector(TextSelectorConfig(multiple=True)),
                 vol.Optional(
                     CONF_EDITORS, default=[u for u in opts.get(CONF_EDITORS, []) if u in valid]

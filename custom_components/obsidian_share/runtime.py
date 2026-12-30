@@ -23,7 +23,7 @@ from homeassistant.util import dt as dt_util
 
 from . import share_token
 from .canvas import CANVAS_CSS, CanvasError, render_canvas, render_image
-from .const import API_BASE, CONF_EDITORS, CONF_EXTERNAL_URL, CONF_READERS, SHORT_BASE
+from .const import API_BASE, CONF_EDITORS, CONF_EXTERNAL_URL, CONF_IMAGE_HOSTS, CONF_READERS, SHORT_BASE
 from .render import MODE_PANEL, MODE_PUBLIC, Rendered, canvas_page, esc, public_page, render_note
 from .vault import NotFound, Vault, VaultError, file_kind, is_shared, split_frontmatter
 
@@ -70,6 +70,11 @@ class ShareRuntime:
 
     def list_vaults(self) -> list[dict[str, str]]:
         return [{"id": vid, "name": vault.name} for vid, vault in self.vaults.items()]
+
+    @property
+    def image_hosts(self) -> tuple[str, ...]:
+        """Server, von denen externe Bilder geladen werden dürfen."""
+        return tuple(self.entry.options.get(CONF_IMAGE_HOSTS, []))
 
     # -- Freigabestatus ----------------------------------------------------
 
@@ -210,6 +215,7 @@ class ShareRuntime:
                     mode=MODE_PUBLIC,
                     image_url=image_url,
                     read_note=self._note_reader(vault) if embed else None,
+                    image_hosts=self.image_hosts,
                 )
             else:
                 rendered = render_note(
@@ -218,6 +224,7 @@ class ShareRuntime:
                     index=vault.file_index(),
                     mode=MODE_PUBLIC,
                     image_url=image_url,
+                    image_hosts=self.image_hosts,
                 )
         except (VaultError, CanvasError):
             return None
@@ -337,6 +344,7 @@ class ShareRuntime:
                     lambda: render_canvas(
                         text, canvas_rel=rel, index=index, mode=MODE_PANEL,
                         image_url=placeholder, read_note=self._note_reader(vault),
+                        image_hosts=self.image_hosts,
                     )
                 )
                 body = re.sub(
@@ -355,7 +363,8 @@ class ShareRuntime:
             }
 
         rendered = render_note(
-            text, note_rel=rel, index=index, mode=MODE_PANEL, image_url=image_url
+            text, note_rel=rel, index=index, mode=MODE_PANEL, image_url=image_url,
+            image_hosts=self.image_hosts,
         )
         meta, _ = split_frontmatter(text)
         return {

@@ -50,6 +50,7 @@ class RenderContext:
     toc: list[dict] = field(default_factory=list)
     maps: maps.MapData | None = None  # nur bei Notizen, nicht in Canvas-Karten
     has_mapview: bool = False
+    image_hosts: tuple[str, ...] = ()  # hiervon dürfen externe Bilder geladen werden
 
     @property
     def note_dir(self) -> str:
@@ -64,6 +65,26 @@ class Rendered:
     toc: list[dict]
     embeds: list[str]
     has_map: bool = False
+
+
+_HOST_RE = re.compile(r"^(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$")
+
+
+def clean_host(value: str) -> str | None:
+    """Eingabe (Hostname oder ganze https-Adresse) auf host[:port] bringen."""
+    value = value.strip().lower()
+    if "://" in value:
+        if not value.startswith("https://"):
+            return None
+        value = value[8:]
+    host = re.split(r"[/?#]", value, maxsplit=1)[0]
+    return host if _HOST_RE.match(host) else None
+
+
+def _allowed_image(src: str, hosts: tuple[str, ...]) -> bool:
+    if not hosts or not src.lower().startswith("https://") or "\\" in src:
+        return False
+    return urlsplit(src).netloc.lower() in hosts
 
 
 def slugify(text: str) -> str:
@@ -374,6 +395,14 @@ def _r_image(self, tokens, idx, options, env) -> str:
     alt, _, size = alt.partition("|")
     if src.lower().startswith("data:image/"):
         return f'<img src="{esc(src)}" alt="{esc(alt)}">'
+    if _allowed_image(src, ctx.image_hosts):
+        attrs = ""
+        if match := _SIZE_RE.match(size.strip()):
+            attrs = f' width="{match.group(1)}"'
+        return (
+            f'<img src="{esc(src)}" alt="{esc(alt)}" loading="lazy" '
+            f'referrerpolicy="no-referrer"{attrs}>'
+        )
     if _SCHEME_RE.match(src):
         if src.lower().startswith(("http://", "https://")):
             # Externe Bilder nicht nachladen (Datenschutz, CSP): als Link zeigen
@@ -434,10 +463,12 @@ def render_note(
     index: FileIndex,
     mode: str,
     image_url: Callable[[int, str], str],
+    image_hosts: tuple[str, ...] = (),
 ) -> Rendered:
     """Notiztext (inkl. Frontmatter) rendern."""
     meta, body = split_frontmatter(text)
-    ctx = RenderContext(note_rel=note_rel, index=index, mode=mode, image_url=image_url)
+    ctx = RenderContext(note_rel=note_rel, index=index, mode=mode, image_url=image_url,
+                        image_hosts=image_hosts)
     ctx.maps = maps.collect(strip_comments(body), meta, note_rel)
     out = render_body(body, ctx)
     return Rendered(html=out, toc=ctx.toc, embeds=ctx.embeds, has_map='<div class="osmap"' in out)

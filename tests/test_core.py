@@ -318,3 +318,30 @@ def test_geojson_alone_becomes_map():
     text = MAP_NOTE.split("```mapview")[0]
     assert _render(text).html.count('class="osmap"') == 1
     assert "openstreetmap.org/?mlat=47.79" in _render(text).html
+
+
+# -- Externe Bilder --------------------------------------------------------
+
+
+def test_clean_host():
+    assert render.clean_host(" https://Fotos.example.org/x?y ") == "fotos.example.org"
+    assert render.clean_host("a.example:8443") == "a.example:8443"
+    for bad in ("", "http://a.example", "*", "*.example.org", "a.example; script-src *", "a b", "user@a.example"):
+        assert render.clean_host(bad) is None
+
+
+def test_external_images_only_from_allowed_hosts():
+    def out(src):
+        return render.render_note(
+            f"![Foto]({src})", note_rel="n.md", index=v.FileIndex(), mode=render.MODE_PUBLIC,
+            image_url=lambda i, r: "", image_hosts=("fotos.example.org",),
+        ).html
+
+    assert '<img src="https://fotos.example.org/a?s=1&amp;key=x"' in out("https://fotos.example.org/a?s=1&key=x")
+    for src in (
+        "http://fotos.example.org/a", "https://evil.example/a", "https://fotos.example.org.evil.example/a",
+        "https://fotos.example.org@evil.example/a", "https://evil.example/?fotos.example.org",
+        "https://evil.example\\\\@fotos.example.org/a",
+    ):
+        assert "<img" not in out(src)
+    assert "<img" not in _render("![Foto](https://fotos.example.org/a)").html

@@ -187,6 +187,7 @@ def render_canvas(
     mode: str,
     image_url: Callable[[int, str], str],
     read_note: Callable[[str], str | None] | None,
+    image_hosts: tuple[str, ...] = (),
 ) -> Rendered:
     """Canvas rendern. read_note=None: eingebettete Notizen nur als Titel zeigen."""
     try:
@@ -200,7 +201,8 @@ def render_canvas(
         raise CanvasError
     nodes = [n for n in raw_nodes if isinstance(n, dict)][:MAX_NODES]
     edges = [e for e in raw_edges if isinstance(e, dict)][:MAX_EDGES]
-    ctx = RenderContext(note_rel=canvas_rel, index=index, mode=mode, image_url=image_url)
+    ctx = RenderContext(note_rel=canvas_rel, index=index, mode=mode, image_url=image_url,
+                        image_hosts=image_hosts)
     if not nodes:
         return Rendered(html='<p class="missing">Dieses Canvas ist leer.</p>', toc=[], embeds=[])
 

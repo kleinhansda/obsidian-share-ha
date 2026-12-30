@@ -23,19 +23,22 @@
         "description": "Administratoren dürfen immer alles. Alle anderen Nutzer haben ohne Eintrag keinen Zugriff.",
         "data": {
           "extra_vaults": "Weitere Vaults",
+          "image_hosts": "Erlaubte Bild-Server",
           "editors": "Dürfen bearbeiten und freigeben",
           "readers": "Dürfen nur lesen",
           "external_url": "Externe Adresse für Links"
         },
         "data_description": {
           "extra_vaults": "Je Eintrag ein vollständiger Ordnerpfad. Die Rechte unten gelten für alle Vaults. Ordnernamen müssen eindeutig sein.",
+          "image_hosts": "Externe Bilder in Notizen werden nur von diesen Servern geladen, z. B. fotos.example.org. Alle anderen erscheinen als Link. Auch Empfänger geteilter Links laden die Bilder direkt von dort.",
           "external_url": "Leer lassen, um die in Home Assistant eingestellte externe URL zu verwenden."
         }
       }
     },
     "error": {
       "not_found": "Ordner nicht gefunden.",
-      "duplicate_name": "Zwei Vaults haben denselben Ordnernamen."
+      "duplicate_name": "Zwei Vaults haben denselben Ordnernamen.",
+      "invalid_host": "Hostname oder https-Adresse angeben."
     }
   },
   "services": {

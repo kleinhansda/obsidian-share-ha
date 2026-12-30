@@ -63,6 +63,15 @@ PDF_HEADERS = {
 }
 
 
+def _page_headers(kind: str, image_hosts: tuple[str, ...]) -> dict[str, str]:
+    headers = dict(PAGE_HEADERS[kind])
+    if image_hosts:
+        allowed = " ".join(f"https://{host}" for host in image_hosts)
+        csp = headers["Content-Security-Policy"]
+        headers["Content-Security-Policy"] = csp.replace("img-src 'self'", f"img-src 'self' {allowed}", 1)
+    return headers
+
+
 def _pdf_response(rel: str, data: bytes) -> web.Response:
     name = quote(posixpath.basename(rel), safe="")
     return web.Response(
@@ -106,7 +115,7 @@ class PublicNoteView(_Base):
         html, kind = page
         return web.Response(
             text=html, content_type="text/html",
-            headers=PAGE_HEADERS[kind],
+            headers=_page_headers(kind, runtime.image_hosts),
         )
 
 
